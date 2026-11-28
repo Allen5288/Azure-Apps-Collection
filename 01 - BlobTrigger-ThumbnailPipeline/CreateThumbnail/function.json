@@ -1,0 +1,12 @@
+{
+  "bindings": [
+    {
+      "connection": "STORAGE_CONNECTION",
+      "direction": "in",
+      "name": "blob",
+      "path": "%BLOB_CONTAINER_IN%/{name}",
+      "type": "blobTrigger"
+    }
+  ],
+  "scriptFile": "__init__.py"
+}
