@@ -1,0 +1,196 @@
+# 01 - Blob-trigger thumbnail pipeline
+
+> Daily build, started 2026-11-29. The second Azure case, after the
+> finished AsyncUserRegisterApi mirror (00). Same stack, new trigger
+> type: this case never uses an HTTP endpoint at all — a file landing
+> in Blob Storage is the event.
+
+## What this is
+
+A photo-sharing site (or a real-estate agency, the same customer as
+the AI Apps case) lets users upload listing photos. The full-size
+original is what the detail page shows, but the search results page
+needs a small thumbnail — and serving the 4 MB original to every
+searcher is slow and expensive. This pipeline makes the thumbnail
+the moment the upload lands, so the frontend never waits for it and
+never serves the original where a thumbnail will do.
+
+Upload an image to the `images` container → the function resizes it
+to fit in a 256×256 box → the thumbnail lands in the `thumbnails`
+container as `<name>-thumb.jpg`. Nothing else to call, nothing to
+poll: the blob is the trigger and the thumbnail is the result.
+
+## Architecture
+
+```text
+Uploader (portal, app, az CLI)
+  │  PUT photo.png → Blob Storage, container "images"
+  ▼
+Azure Functions (blob trigger, Python)
+  │  1. Read the blob
+  │  2. Resize to fit 256×256, keep aspect ratio, JPEG out
+  │  3. Write <name>-thumb.jpg to container "thumbnails"
+  ▼
+Blob Storage, container "thumbnails"
+  └─► Frontend serves photo-thumb.jpg in search results
+```
+
+## Why a blob trigger, and why not an HTTP endpoint
+
+The finished case used HTTP triggers because a client was waiting
+for an answer. Here nobody is waiting: the upload already happened,
+and the thumbnail is needed later, by a different request. A blob
+trigger fits that shape — the platform watches the container and
+invokes the function per blob, with retries and a poison queue
+built in. An HTTP endpoint in the middle would add a service that
+has to be called, secured, and kept up, for a job nobody is
+waiting on. The trigger is the API.
+
+## Project structure
+
+```text
+01 - BlobTrigger-ThumbnailPipeline/
+├── README.md                    # this file
+├── host.json                    # Functions v4 host config + extension bundle
+├── requirements.txt             # runtime deps, pinned (see below)
+├── requirements-dev.txt         # pytest, for the tests only
+├── local.settings.json.example  # copy to local.settings.json, never commit secrets
+├── .gitignore
+├── shared/
+│   ├── __init__.py
+│   └── images.py                # pure resize logic (Pillow, no Azure imports)
+├── CreateThumbnail/             # blob trigger
+│   ├── __init__.py
+│   └── function.json
+└── tests/
+    ├── conftest.py
+    ├── test_images.py           # resize rules
+    └── test_thumbnail_function.py  # trigger wiring, with faked storage
+```
+
+## Stack — same as the finished case, one deliberate addition
+
+| Choice | What | Why |
+|---|---|---|
+| Runtime | Python 3.12, Functions v4, v1 programming model (`function.json` + `__init__.py`) | Same as the finished case — one runtime to learn, one deployment shape |
+| Image library | Pillow 13.0.0 | The standard Python image library; no other resize dependency is needed |
+| Storage SDK | azure-storage-blob 12.31.1 | Writes the thumbnail under a computed name (see below) |
+| azure-functions | 1.26.0, **not** 2.x | 2.x needs Python 3.13+; on 3.12 the 1.x line is the latest that applies |
+| Tests | pytest 9.2.0 | The finished case shipped no tests; this case starts with them |
+
+Versions verified on PyPI 29 Nov 2026 and pinned exactly — a rebuild
+next month should not silently change the runtime.
+
+## The function
+
+`CreateThumbnail` is a blob trigger on `%BLOB_CONTAINER_IN%/{name}`
+(default container `images`), connection `STORAGE_CONNECTION`.
+
+- **Resize rules** (`shared/images.py`, pure Pillow, no Azure
+  imports so it is testable without a storage account): fit inside
+  a 256×256 box, keep the aspect ratio (800×600 becomes 256×192),
+  never upscale a small image, always output JPEG (RGB, quality 85)
+  whatever the input format was. One output format for every
+  consumer, and JPEG is smaller than PNG for photos.
+- **Naming:** `photo.png` → `photo-thumb.jpg`; a folder prefix is
+  kept, so `uploads/2026/photo.webp` →
+  `uploads/2026/photo-thumb.jpg`. The output is written with the
+  storage SDK rather than an output binding, because the thumbnail
+  name is computed from the input name and a binding path cannot
+  express that rename.
+- **Idempotency, by construction:** blob triggers deliver
+  at-least-once, the same as Service Bus did in the finished case.
+  Re-running this function for the same blob writes the same
+  thumbnail bytes to the same name (`overwrite=True`), so a
+  duplicate delivery changes nothing — the fourth idempotency
+  shape in this repo, after the Cosmos id, the status check, and
+  the `welcome_sent` flag.
+- **Poison handling — same rule as the finished case:** a blob
+  that is not a decodable image is a permanent failure, so it is
+  logged and dropped, not retried — retrying bad bytes five times
+  will not make them an image. A storage failure is transient, so
+  it propagates, the runtime retries it, and after the retries the
+  blob is dead-lettered to the poison queue instead of being lost
+  silently.
+
+## Local run
+
+Prerequisites: an Azure account, Azure Functions Core Tools
+(`func`), Python 3.12, and Azurite (the local storage emulator)
+or a real storage account.
+
+```bash
+cd "01 - BlobTrigger-ThumbnailPipeline"
+cp local.settings.json.example local.settings.json
+# local.settings.json uses UseDevelopmentStorage=true — start Azurite:
+azurite --silent --location /tmp/azurite --debug /tmp/azurite/debug.log &
+# Or point STORAGE_CONNECTION at a real storage account instead.
+
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests/ -q   # 14 tests, no Azure needed
+func start
+```
+
+Then upload a test image (Azurite must be running — use the
+connection string from `local.settings.json`, never a real account
+key in a command you might paste somewhere):
+
+```bash
+CONN="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
+# (Azurite's default key goes here — see the Azurite docs for the
+# well-known development key, or use `azurite --help`. For a real
+# storage account, use `az storage account show-connection-string`.)
+az storage blob upload --connection-string "$CONN" \
+  --container-name images --name photo.png --file ./photo.png
+# Check the thumbnail:
+az storage blob list --connection-string "$CONN" \
+  --container-name thumbnails --output table
+```
+
+> The local `func start` + Azurite run has **not** been verified
+> yet — the tests above were run locally (14/14 passed), but no
+> function host was started in this environment. The first
+> end-to-end run (upload → thumbnail appears) is the thing to
+> confirm before calling commit 1 done.
+
+## Cost and cleanup
+
+- Consumption plan: you pay per execution, not per server. A
+  thumbnail is one execution plus two storage operations; at demo
+  volume this is inside the free grant, ~$0.
+- Blob Storage: ~$0.02/GB/month for hot tier, plus a fraction of a
+  cent per 10,000 operations. The thumbnails are small by design —
+  that is the point of the pipeline.
+- Delete the resource group when done:
+  `az group delete --name <rg> --yes`
+- Never commit `local.settings.json` — connection strings live
+  there. Use the `.example` file as the template.
+
+## Tests
+
+```bash
+python -m pytest tests/ -q
+```
+
+14 tests, all local, no Azure needed: resize rules (aspect ratio,
+no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected),
+thumbnail naming, and the trigger wiring with faked storage
+(right container, right name, JPEG content type, undecodable and
+empty blobs dropped without an upload). Sample images are generated
+with Pillow inside the tests, so no binary fixture is committed.
+
+## What I will add next in this folder
+
+- **Commit 2:** more sizes — small (128), medium (256), large
+  (512) from one upload, so the frontend can pick per layout
+  instead of stretching one thumbnail; plus a `sizes` note in the
+  thumbnail blob metadata.
+- **Commit 3:** an HTTP upload endpoint in front of the `images`
+  container (or a SAS-token flow), so a browser can upload
+  directly without a storage key.
+- **Commit 4:** a dead-letter / poison-blob report — list blobs
+  that failed decoding, so a bad upload is visible instead of
+  silently skipped.
+- **Commit 5:** deployment + cost at real volume (1,000 uploads a
+  day), then the case is finished.
