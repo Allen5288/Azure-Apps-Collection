@@ -1,0 +1,11 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "BLOB_CONTAINER_IN": "images",
+    "BLOB_CONTAINER_OUT": "thumbnails",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "STORAGE_CONNECTION": "UseDevelopmentStorage=true",
+    "THUMBNAIL_MAX_PX": "256"
+  }
+}

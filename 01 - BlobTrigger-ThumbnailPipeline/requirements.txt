@@ -1,0 +1,11 @@
+# Runtime dependencies only — the same rule as the finished case:
+# requirements.txt is the runtime list, tests live in requirements-dev.txt.
+# Pin exact versions: a rebuild next month should not silently change
+# the runtime.
+#
+# azure-functions 2.x needs Python 3.13+; this case runs on Python 3.12
+# (Functions v4, same as the finished case), so the 1.x line is the
+# latest that applies. Versions verified on PyPI 29 Nov 2026.
+azure-functions==1.26.0
+azure-storage-blob==12.31.1
+Pillow==13.0.0
