@@ -50,6 +50,18 @@ An async user-registration API. The client gets an immediate 202 Accepted respon
 
 [📖 View Project Details](./00%20-%20AzureFunctions-AsyncUserRegisterApi/README.md)
 
+### 01 - BlobTrigger-ThumbnailPipeline
+
+**Technology Stack:** Python, Azure Functions, Blob Storage, Pillow
+
+**Architecture:** Blob-triggered serverless image pipeline
+
+Upload an image to Blob Storage and a thumbnail comes back: a blob trigger fires the function, Pillow resizes the image to fit a 256×256 box, and the thumbnail lands in a second container as `<name>-thumb.jpg`. No HTTP endpoint — the blob is the event, and the thumbnail is the result.
+
+**Status:** Commit 1 of 5 landed 2026-11-29 — scaffold, blob trigger, resize logic, and 14 tests. Next: more sizes (128/256/512), then an upload endpoint, a poison-blob report, and deployment + cost.
+
+[📖 View Project Details](./01%20-%20BlobTrigger-ThumbnailPipeline/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
@@ -108,7 +120,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- API Management in front of the register API, and a cost comparison with the AWS Lambda version
+- The Blob-trigger thumbnail pipeline (01) is in progress — the next Azure case, exercising the trigger type the register API never used.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
