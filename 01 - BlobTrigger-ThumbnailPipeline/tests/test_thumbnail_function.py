@@ -1,10 +1,10 @@
 """Tests for CreateThumbnail.main — the trigger wiring, not the resize.
 
 The resize itself is covered in test_images.py. These tests prove
-the function reads the blob, writes the thumbnail to the right
-container under the right name, and drops an undecodable blob
-instead of retrying it forever. Azure SDK calls are faked; nothing
-here touches a storage account.
+the function reads the blob, writes one thumbnail per size to the
+right container under the right names with the right metadata, and
+drops an undecodable blob instead of retrying it forever. Azure SDK
+calls are faked; nothing here touches a storage account.
 """
 
 import io
@@ -39,11 +39,12 @@ class FakeBlobClient:
     def __init__(self):
         self.uploads = []
 
-    def upload_blob(self, data, overwrite, content_settings):
+    def upload_blob(self, data, overwrite, content_settings, metadata=None):
         self.uploads.append({
             "data": data,
             "overwrite": overwrite,
             "content_type": content_settings.content_type,
+            "metadata": metadata,
         })
 
 
@@ -73,22 +74,61 @@ def sample_png(width=800, height=600):
     return buf.getvalue()
 
 
-def test_uploads_thumbnail_to_output_container(fake_storage):
+def test_uploads_three_thumbnails_to_output_container(fake_storage):
     fn.main(FakeInputStream("photo.png", sample_png()))
-    assert fake_storage.calls == [("thumbnails", "photo-thumb.jpg")]
-    upload = fake_storage.blob.uploads[0]
-    assert upload["overwrite"] is True
-    assert upload["content_type"] == "image/jpeg"
-    with Image.open(io.BytesIO(upload["data"])) as img:
-        assert img.format == "JPEG"
-        assert img.size == (256, 192)
+    assert fake_storage.calls == [
+        ("thumbnails", "photo-thumb-small.jpg"),
+        ("thumbnails", "photo-thumb.jpg"),
+        ("thumbnails", "photo-thumb-large.jpg"),
+    ]
+    uploads = fake_storage.blob.uploads
+    assert len(uploads) == 3
+    assert all(u["overwrite"] is True for u in uploads)
+    assert all(u["content_type"] == "image/jpeg" for u in uploads)
+    sizes = {
+        Image.open(io.BytesIO(u["data"])).size: u["metadata"]["size_label"]
+        for u in uploads
+    }
+    assert sizes == {(128, 96): "small", (256, 192): "medium", (512, 384): "large"}
 
 
-def test_folder_prefix_is_kept_in_thumbnail_name(fake_storage):
+def test_thumbnail_metadata_names_source_and_size(fake_storage):
+    fn.main(FakeInputStream("photo.png", sample_png()))
+    by_label = {
+        u["metadata"]["size_label"]: u["metadata"]
+        for u in fake_storage.blob.uploads
+    }
+    assert by_label["small"] == {
+        "source_blob": "photo.png",
+        "size_label": "small",
+        "max_px": "128",
+    }
+    assert by_label["medium"]["max_px"] == "256"
+    assert by_label["large"]["max_px"] == "512"
+    assert all(
+        meta["source_blob"] == "photo.png" for meta in by_label.values()
+    )
+
+
+def test_folder_prefix_is_kept_in_thumbnail_names(fake_storage):
     fn.main(FakeInputStream("uploads/2026/photo.png", sample_png()))
     assert fake_storage.calls == [
-        ("thumbnails", "uploads/2026/photo-thumb.jpg")
+        ("thumbnails", "uploads/2026/photo-thumb-small.jpg"),
+        ("thumbnails", "uploads/2026/photo-thumb.jpg"),
+        ("thumbnails", "uploads/2026/photo-thumb-large.jpg"),
     ]
+
+
+def test_thumbnail_max_px_env_sets_the_medium_size(fake_storage, monkeypatch):
+    monkeypatch.setenv("THUMBNAIL_MAX_PX", "200")
+    fn.main(FakeInputStream("photo.png", sample_png()))
+    by_label = {
+        u["metadata"]["size_label"]: u["metadata"]
+        for u in fake_storage.blob.uploads
+    }
+    assert by_label["small"]["max_px"] == "100"
+    assert by_label["medium"]["max_px"] == "200"
+    assert by_label["large"]["max_px"] == "400"
 
 
 def test_undecodable_blob_is_dropped_not_uploaded(fake_storage):
