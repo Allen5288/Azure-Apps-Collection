@@ -10,7 +10,13 @@ import io
 import pytest
 from PIL import Image
 
-from shared.images import make_thumbnail, thumbnail_name
+from shared.images import (
+    SIZES,
+    make_thumbnail,
+    make_thumbnails,
+    sizes_for,
+    thumbnail_name,
+)
 
 
 def sample_image(width, height, fmt="PNG", colour="red"):
@@ -70,3 +76,51 @@ def test_truncated_image_raises_value_error():
 ])
 def test_thumbnail_name(blob_name, expected):
     assert thumbnail_name(blob_name) == expected
+
+
+def test_sizes_for_derives_small_and_large_from_medium():
+    assert sizes_for(256) == {"small": 128, "medium": 256, "large": 512}
+    assert sizes_for(200) == {"small": 100, "medium": 200, "large": 400}
+    assert SIZES == sizes_for(256)
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("small", "photo-thumb-small.jpg"),
+    ("medium", "photo-thumb.jpg"),
+    ("large", "photo-thumb-large.jpg"),
+])
+def test_thumbnail_name_per_size(label, expected):
+    assert thumbnail_name("photo.png", label) == expected
+
+
+def test_thumbnail_name_keeps_folder_prefix_per_size():
+    assert (
+        thumbnail_name("uploads/2026/photo.webp", "small")
+        == "uploads/2026/photo-thumb-small.jpg"
+    )
+
+
+def test_make_thumbnails_returns_one_jpeg_per_size():
+    thumbs = make_thumbnails(sample_image(1024, 768))
+    assert set(thumbs) == {"small", "medium", "large"}
+    assert image_size(thumbs["small"])[0] == (128, 96)
+    assert image_size(thumbs["medium"])[0] == (256, 192)
+    assert image_size(thumbs["large"])[0] == (512, 384)
+    assert all(image_size(data)[1] == "JPEG" for data in thumbs.values())
+
+
+def test_make_thumbnails_resizes_from_the_original_not_each_other():
+    # A 1024 px original at "large" is 512 px — if large were
+    # resized from the 128 px small, it could never exceed 128 px.
+    thumbs = make_thumbnails(sample_image(1024, 768))
+    assert image_size(thumbs["large"])[0] == (512, 384)
+
+
+def test_make_thumbnails_never_upscales_a_small_image():
+    thumbs = make_thumbnails(sample_image(100, 80))
+    assert all(image_size(data)[0] == (100, 80) for data in thumbs.values())
+
+
+def test_make_thumbnails_rejects_bad_bytes():
+    with pytest.raises(ValueError, match="not a decodable image"):
+        make_thumbnails(b"this is not an image at all")
