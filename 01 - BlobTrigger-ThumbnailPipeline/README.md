@@ -86,22 +86,37 @@ next month should not silently change the runtime.
 `CreateThumbnail` is a blob trigger on `%BLOB_CONTAINER_IN%/{name}`
 (default container `images`), connection `STORAGE_CONNECTION`.
 
+- **Three sizes from one upload (2026-11-30):** small (128),
+  medium (256) and large (512) — the frontend picks per layout
+    instead of stretching one thumbnail. `shared/images.py` decodes
+    the image once and resizes each size from the original, never
+    from another size, so the 512 px output is a real 512 px and not
+    a 128 px thumbnail blown up. `THUMBNAIL_MAX_PX` still sets the
+    medium size (default 256); small is half of it, large is double.
+    A small input stays small at every size — no size upscales.
 - **Resize rules** (`shared/images.py`, pure Pillow, no Azure
   imports so it is testable without a storage account): fit inside
-  a 256×256 box, keep the aspect ratio (800×600 becomes 256×192),
-  never upscale a small image, always output JPEG (RGB, quality 85)
-  whatever the input format was. One output format for every
+   the size's box, keep the aspect ratio (800×600 becomes 256×192
+   at medium), never upscale a small image, always output JPEG (RGB,
+   quality 85) whatever the input format was. One output format for
   consumer, and JPEG is smaller than PNG for photos.
-- **Naming:** `photo.png` → `photo-thumb.jpg`; a folder prefix is
-  kept, so `uploads/2026/photo.webp` →
-  `uploads/2026/photo-thumb.jpg`. The output is written with the
-  storage SDK rather than an output binding, because the thumbnail
-  name is computed from the input name and a binding path cannot
-  express that rename.
+- **Naming:** `photo.png` → `photo-thumb.jpg` at medium (the day-1
+  name, unchanged, so existing consumers keep working),
+    `photo-thumb-small.jpg` and `photo-thumb-large.jpg` for the
+    other two; a folder prefix is kept, so `uploads/2026/photo.webp`
+    → `uploads/2026/photo-thumb.jpg` (and `-small` / `-large`). The
+    output is written with the storage SDK rather than an output
+    binding, because the thumbnail name is computed from the input
+    name and a binding path cannot express that rename.
+- **Metadata on every thumbnail:** `source_blob` (the original
+  blob name), `size_label` (`small` / `medium` / `large`) and
+    `max_px` — so the frontend, or a later cleanup job, can tell
+    which original a thumbnail came from and which size it is
+    without parsing the name.
 - **Idempotency, by construction:** blob triggers deliver
   at-least-once, the same as Service Bus did in the finished case.
   Re-running this function for the same blob writes the same
-  thumbnail bytes to the same name (`overwrite=True`), so a
+  thumbnail bytes to the same names (`overwrite=True`), so a
   duplicate delivery changes nothing — the fourth idempotency
   shape in this repo, after the Cosmos id, the status check, and
   the `welcome_sent` flag.
@@ -128,7 +143,7 @@ azurite --silent --location /tmp/azurite --debug /tmp/azurite/debug.log &
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 14 tests, no Azure needed
+python -m pytest tests/ -q   # 25 tests, no Azure needed
 func start
 ```
 
@@ -173,19 +188,20 @@ az storage blob list --connection-string "$CONN" \
 python -m pytest tests/ -q
 ```
 
-14 tests, all local, no Azure needed: resize rules (aspect ratio,
+25 tests, all local, no Azure needed: resize rules (aspect ratio,
 no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected),
 thumbnail naming, and the trigger wiring with faked storage
 (right container, right name, JPEG content type, undecodable and
 empty blobs dropped without an upload). Sample images are generated
 with Pillow inside the tests, so no binary fixture is committed.
 
+
+
 ## What I will add next in this folder
 
-- **Commit 2:** more sizes — small (128), medium (256), large
-  (512) from one upload, so the frontend can pick per layout
-  instead of stretching one thumbnail; plus a `sizes` note in the
-  thumbnail blob metadata.
+- **Commit 2 (done 2026-11-30):** more sizes — small (128),
+  medium (256), large (512) from one upload, plus a `sizes` note
+  in the thumbnail blob metadata.
 - **Commit 3:** an HTTP upload endpoint in front of the `images`
   container (or a SAS-token flow), so a browser can upload
   directly without a storage key.
