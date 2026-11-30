@@ -83,6 +83,9 @@ next month should not silently change the runtime.
 
 ## The function
 
+`CreateThumbnail` is a blob trigger on `%BLOB_CONTAINER_IN%/{name}`
+(default container `images`), connection `STORAGE_CONNECTION`.
+
 - **Three sizes from one upload (2026-11-30):** small (128),
   medium (256) and large (512) — the frontend picks per layout
     instead of stretching one thumbnail. `shared/images.py` decodes
@@ -95,7 +98,7 @@ next month should not silently change the runtime.
   imports so it is testable without a storage account): fit inside
    the size's box, keep the aspect ratio (800×600 becomes 256×192
    at medium), never upscale a small image, always output JPEG (RGB,
-  quality 85) whatever the input format was. One output format for
+   quality 85) whatever the input format was. One output format for
   consumer, and JPEG is smaller than PNG for photos.
 - **Naming:** `photo.png` → `photo-thumb.jpg` at medium (the day-1
   name, unchanged, so existing consumers keep working),
