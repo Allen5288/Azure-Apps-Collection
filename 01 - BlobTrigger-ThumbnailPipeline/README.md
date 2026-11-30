@@ -143,7 +143,7 @@ azurite --silent --location /tmp/azurite --debug /tmp/azurite/debug.log &
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 25 tests, no Azure needed
+python -m pytest tests/ -q   # 32 tests, no Azure needed
 func start
 ```
 
@@ -164,10 +164,10 @@ az storage blob list --connection-string "$CONN" \
 ```
 
 > The local `func start` + Azurite run has **not** been verified
-> yet — the tests above were run locally (14/14 passed), but no
+> yet — the tests above were run locally (32/32 passed), but no
 > function host was started in this environment. The first
 > end-to-end run (upload → thumbnail appears) is the thing to
-> confirm before calling commit 1 done.
+> confirm before calling the case done.
 
 ## Cost and cleanup
 
@@ -188,23 +188,14 @@ az storage blob list --connection-string "$CONN" \
 python -m pytest tests/ -q
 ```
 
-25 tests, all local, no Azure needed: resize rules (aspect ratio,
-no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected),
-thumbnail naming, and the trigger wiring with faked storage
-(right container, right name, JPEG content type, undecodable and
-empty blobs dropped without an upload). Sample images are generated
-with Pillow inside the tests, so no binary fixture is committed.
-
-
+32 tests, all local, no Azure needed: resize rules (aspect ratio, no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected), thumbnail naming, the trigger wiring with faked storage (right container, right name, JPEG content type, undecodable and empty blobs dropped without an upload), and the upload validation (name, type, size, decodable bytes, error codes). Sample images are generated with Pillow inside the tests, so no binary fixture is committed.
 
 ## What I will add next in this folder
 
 - **Commit 2 (done 2026-11-30):** more sizes — small (128),
   medium (256), large (512) from one upload, plus a `sizes` note
   in the thumbnail blob metadata.
-- **Commit 3:** an HTTP upload endpoint in front of the `images`
-  container (or a SAS-token flow), so a browser can upload
-  directly without a storage key.
+- **Commit 3 (done 2026-12-01):** HTTP upload endpoint (`UploadImage`, `POST /api/upload?name=photo.png`) — validates name, type, size (5 MiB) and decodability before writing to the `images` container, returns 201 with the thumbnail names that will appear. 7 new tests (25 -> 32). A SAS-token flow was considered and rejected for browser uploads: the endpoint keeps the storage key server-side.
 - **Commit 4:** a dead-letter / poison-blob report — list blobs
   that failed decoding, so a bad upload is visible instead of
   silently skipped.
