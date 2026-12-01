@@ -143,7 +143,7 @@ azurite --silent --location /tmp/azurite --debug /tmp/azurite/debug.log &
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 32 tests, no Azure needed
+python -m pytest tests/ -q   # 40 tests, no Azure needed
 func start
 ```
 
@@ -164,7 +164,7 @@ az storage blob list --connection-string "$CONN" \
 ```
 
 > The local `func start` + Azurite run has **not** been verified
-> yet — the tests above were run locally (32/32 passed), but no
+> yet — the tests above were run locally (40/40 passed), but no
 > function host was started in this environment. The first
 > end-to-end run (upload → thumbnail appears) is the thing to
 > confirm before calling the case done.
@@ -188,7 +188,30 @@ az storage blob list --connection-string "$CONN" \
 python -m pytest tests/ -q
 ```
 
-32 tests, all local, no Azure needed: resize rules (aspect ratio, no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected), thumbnail naming, the trigger wiring with faked storage (right container, right name, JPEG content type, undecodable and empty blobs dropped without an upload), and the upload validation (name, type, size, decodable bytes, error codes). Sample images are generated with Pillow inside the tests, so no binary fixture is committed.
+40 tests, all local, no Azure needed: resize rules (aspect ratio, no upscaling, PNG→JPEG, transparency→RGB, bad bytes rejected), thumbnail naming, the trigger wiring with faked storage (right container, right name, JPEG content type, undecodable and empty blobs dropped without an upload), the upload validation (name, type, size, decodable bytes, error codes), and the poison-blob report (covered blobs excluded, grace period, folder prefixes, oldest first). Sample images are generated with Pillow inside the tests, so no binary fixture is committed.
+
+## Poison-blob report (commit 4)
+
+`report.py` lists uploads the pipeline skipped, so a bad upload is
+visible instead of silently dropped. It compares the `images`
+container with the `thumbnails` container and reports every blob
+older than the grace period (default 60 minutes) that has no medium
+thumbnail:
+
+```bash
+cd "01 - BlobTrigger-ThumbnailPipeline"
+python report.py --connection-string "$CONN"
+python report.py --connection-string "$CONN" --json   # machine-readable
+```
+
+A blob on the list is one of two things: a bad upload the function
+dropped (check the function logs for "not a decodable image"), or a
+blob the pipeline never saw (the trigger missed it, or the function
+is down). The report never deletes or reprocesses anything — it
+lists, and the operator decides. The usual fix for a bad upload is
+telling the uploader, not retrying the same bytes. Run it as a
+daily check, or after any upload that a customer says never got a
+thumbnail.
 
 ## What I will add next in this folder
 
@@ -196,8 +219,6 @@ python -m pytest tests/ -q
   medium (256), large (512) from one upload, plus a `sizes` note
   in the thumbnail blob metadata.
 - **Commit 3 (done 2026-12-01):** HTTP upload endpoint (`UploadImage`, `POST /api/upload?name=photo.png`) — validates name, type, size (5 MiB) and decodability before writing to the `images` container, returns 201 with the thumbnail names that will appear. 7 new tests (25 -> 32). A SAS-token flow was considered and rejected for browser uploads: the endpoint keeps the storage key server-side.
-- **Commit 4:** a dead-letter / poison-blob report — list blobs
-  that failed decoding, so a bad upload is visible instead of
-  silently skipped.
+- **Commit 4 (done 2026-12-02):** a dead-letter / poison-blob report (`report.py`) — lists blobs with no thumbnail after a 60-minute grace period, so a bad upload is visible instead of silently skipped. 8 new tests (32 -> 40).
 - **Commit 5:** deployment + cost at real volume (1,000 uploads a
   day), then the case is finished.
