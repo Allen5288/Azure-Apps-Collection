@@ -213,12 +213,201 @@ telling the uploader, not retrying the same bytes. Run it as a
 daily check, or after any upload that a customer says never got a
 thumbnail.
 
-## What I will add next in this folder
+ ## Deployment (commit 5)
 
-- **Commit 2 (done 2026-11-30):** more sizes — small (128),
-  medium (256), large (512) from one upload, plus a `sizes` note
-  in the thumbnail blob metadata.
-- **Commit 3 (done 2026-12-01):** HTTP upload endpoint (`UploadImage`, `POST /api/upload?name=photo.png`) — validates name, type, size (5 MiB) and decodability before writing to the `images` container, returns 201 with the thumbnail names that will appear. 7 new tests (25 -> 32). A SAS-token flow was considered and rejected for browser uploads: the endpoint keeps the storage key server-side.
-- **Commit 4 (done 2026-12-02):** a dead-letter / poison-blob report (`report.py`) — lists blobs with no thumbnail after a 60-minute grace period, so a bad upload is visible instead of silently skipped. 8 new tests (32 -> 40).
-- **Commit 5:** deployment + cost at real volume (1,000 uploads a
-  day), then the case is finished.
+Prerequisites: an Azure account, the Azure CLI (`az`), Azure
+Functions Core Tools (`func`), Python 3.12. Deploy from the
+project folder, `01 - BlobTrigger-ThumbnailPipeline`.
+
+### 1. Create the resources
+
+```bash
+az group create --name <rg> --location australiaeast
+az storage account create --name <storage> --resource-group <rg> \
+  --sku Standard_LRS --kind StorageV2
+az functionapp create --resource-group <rg> \
+  --consumption-plan-location australiaeast \
+  --runtime python --runtime-version 3.12 --functions-version 4 \
+  --name <app> --storage-account <storage> --os-type linux
+```
+
+Consumption plan, Linux, Python 3.12, Functions v4 — the same
+shape as the finished AsyncUserRegisterApi case. The function app
+create sets `AzureWebJobsStorage` and
+`FUNCTIONS_WORKER_RUNTIME=python` itself; the settings below are
+the ones this pipeline adds.
+
+### 2. App settings — the pipeline's own configuration
+
+```bash
+CONN=$(az storage account show-connection-string \
+  --name <storage> --resource-group <rg> --query connectionString -o tsv)
+az functionapp config appsettings set --name <app> --resource-group <rg> \
+  --settings STORAGE_CONNECTION="$CONN" \
+    BLOB_CONTAINER_IN=images BLOB_CONTAINER_OUT=thumbnails \
+    THUMBNAIL_MAX_PX=256
+az storage container create --name images --connection-string "$CONN"
+az storage container create --name thumbnails --connection-string "$CONN"
+```
+
+The names come straight from `local.settings.json.example`:
+`STORAGE_CONNECTION` is the connection string the blob trigger
+binding and the SDK both use; `BLOB_CONTAINER_IN` /
+`BLOB_CONTAINER_OUT` are the two containers; `THUMBNAIL_MAX_PX`
+is the medium size (small is half, large is double). The
+connection string is set with the CLI, never pasted into a file
+that gets committed — `local.settings.json` stays gitignored, as
+the Cost and cleanup section says.
+
+### 3. Publish
+
+```bash
+func azure functionapp publish <app>
+```
+
+The first publish takes minutes: the build runs remotely on
+Azure (Oryx), and the extension bundle from `host.json` is
+resolved there. Confirm the functions arrived before testing
+anything:
+
+```bash
+az functionapp function list --name <app> --resource-group <rg> --output table
+# expect: CreateThumbnail (blobTrigger), UploadImage (httpTrigger)
+```
+
+### 4. Application Insights — wiring, not code
+
+`host.json` already configures sampling (Request telemetry
+excluded, sampling on), so the only deploy step is pointing the
+app at an Insights resource:
+
+```bash
+az monitor app-insights component create --app <app>-insights \
+  --resource-group <rg> --location australiaeast
+az functionapp config appsettings set --name <app> --resource-group <rg> \
+  --settings APPLICATIONINSIGHTS_CONNECTION_STRING="<connection string from the create output>"
+```
+
+After that, invocations, the "not a decodable image" errors, and
+the storage-failure retries all show up in Insights without any
+code change. The poison-blob report is the other half of the
+observability story: Insights shows what the function did, the
+report shows what it never saw.
+
+### 5. Deployment slots — the honest note
+
+The Consumption plan has no deployment slots. A staging slot
+needs the Premium plan (EP1 or above) or a Dedicated App Service
+plan — an always-on plan with a fixed monthly cost, roughly two
+orders of magnitude above the Consumption bill at the volumes in
+the cost table below. That is only worth it when zero-downtime
+slot swaps matter. Until then, deploy straight to production and
+let the tests (40/40, no Azure needed) plus the poison-blob
+report be the safety net: a bad deploy is caught by the tests
+before it ships, and a bad upload is caught by the report after.
+
+### 6. First live check — the end-to-end run the case still owes
+
+The local `func start` + Azurite run has not been verified yet
+(see the note in Local run above). The first thing to do after
+deploy is the live run, against the real function app:
+
+```bash
+# Upload through the endpoint (function key from the portal, or
+# az functionapp function keys list --name <app> -g <rg> -n UploadImage):
+curl -X POST "https://<app>.azurewebsites.net/api/upload?name=photo.png&code=<key>" \
+  --data-binary @./photo.png
+# Or write straight to Blob Storage:
+az storage blob upload --connection-string "$CONN" \
+  --container-name images --name photo.png --file ./photo.png
+# Then check the thumbnails, and run the report against the real account:
+az storage blob list --connection-string "$CONN" \
+  --container-name thumbnails --output table
+python report.py --connection-string "$CONN"
+# expect: "No unprocessed blobs: every upload older than 60 minutes has a thumbnail."
+```
+
+If the thumbnail is there and the report is empty, the pipeline
+works end to end. If the report lists the blob, the function logs
+in Application Insights say why — "not a decodable image" means
+the upload was bad, anything else means the pipeline missed it.
+
+## Cost at real volume (commit 5)
+
+The README's Cost section says demo volume is ~$0 inside the free
+grant. This table is the same pipeline at real volume. Prices are
+Azure's published list shape, not a quote: the Consumption free
+grant is 1 million executions and 400,000 GB-s a month, hot-tier
+Blob Storage is ~$0.02/GB/month (as the Cost section already
+says), the first 100 GB of egress a month is free. Confirm the
+numbers for the deployment region in the Azure pricing calculator
+before promising them to anyone.
+
+Assumptions, stated so they can be checked: an average original is
+~4 MB; a thumbnail averages ~30 KB; one upload takes the function
+~2 seconds at 512 MB. The table is for **10,000 uploads a month**
+(~333 a day). At that volume the function runs twice per upload
+when the HTTP endpoint is used — once for `UploadImage`, once for
+the blob trigger — or once per upload when the uploader writes
+straight to Blob Storage.
+
+| Line | Count at 10,000 uploads/month | ≈ / month |
+|---|---|---|
+| Functions executions | 20,000 (10,000 HTTP + 10,000 blob trigger) | $0 — inside the 1M free grant |
+| Functions GB-s | 20,000 × ~2 s × 0.5 GB ≈ 20,000 GB-s | $0 — inside the 400,000 GB-s free grant |
+| Blob Storage, originals | 10,000 × ~4 MB ≈ 40 GB | ~$0.80 |
+| Blob Storage, thumbnails | 30,000 × ~30 KB ≈ 0.9 GB | ~$0.02 |
+| Blob operations | ~40,000 writes + reads | ~$0.20 |
+| Egress (thumbnails served) | ~1 GB | $0 — inside the first 100 GB free |
+| Application Insights | Well under the 5 GB/month free ingestion | $0 |
+| **Total** | | **≈ $1/month** |
+
+At the 1,000-uploads-a-day volume the case aimed at (30,000 a
+month): executions and GB-s are still $0 — 60,000 executions is
+nowhere near the free grant — originals are ~120 GB (~$2.40),
+operations ~$0.60, total **≈ $3/month**.
+
+The one line that does not scale with volume is storage of the
+originals: it scales with history. A year at 1,000 uploads a day
+is ~1.4 TB of originals (~$29/month at hot-tier prices) if nothing
+is ever deleted. Set a lifecycle policy before the bill, not
+after: hot → cool after 90 days, delete after a year — the
+thumbnails are the durable asset, the originals are only needed
+while a re-encode might still happen.
+
+## Case finished (2026-12-03)
+
+All five commits are done:
+
+- **Commit 1 (29 Nov):** blob trigger + resize rules — one upload
+  becomes a 256 px thumbnail, idempotent by construction.
+- **Commit 2 (30 Nov):** three sizes — small (128), medium (256),
+  large (512) from one upload, plus a `sizes` note in the
+  thumbnail blob metadata.
+- **Commit 3 (1 Dec):** HTTP upload endpoint (`UploadImage`,
+  `POST /api/upload?name=photo.png`) — validates name, type, size
+  (5 MiB) and decodability before writing to the `images`
+  container, returns 201 with the thumbnail names that will
+  appear. A SAS-token flow was considered and rejected for browser
+  uploads: the endpoint keeps the storage key server-side.
+- **Commit 4 (2 Dec):** a dead-letter / poison-blob report
+  (`report.py`) — lists blobs with no thumbnail after a 60-minute
+  grace period, so a bad upload is visible instead of silently
+  skipped.
+- **Commit 5 (3 Dec):** deployment + cost at real volume (this
+  section and the one above).
+
+What the case delivers end to end: a user uploads a listing photo
+(either through `POST /api/upload`, which validates it, or
+straight to the `images` container) → the function makes three
+thumbnails within seconds → the frontend serves the right size
+from the `thumbnails` container → a bad upload is visible in the
+daily poison-blob report instead of silently dropped. 40 tests,
+all local, no Azure needed. Cost ≈ $1/month at 10,000 uploads,
+≈ $3/month at 1,000 a day.
+
+One verification is still owed and is a deployment step, not a
+code gap: the first live end-to-end run (upload → thumbnail
+appears) against a real function app — see step 6 in Deployment
+above. Until that runs, the pipeline is verified by its tests,
+not by a live run.
