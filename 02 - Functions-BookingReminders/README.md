@@ -22,7 +22,7 @@ tomorrow gets one reminder text, and no appointment gets two.
 ## Architecture
 
 ```text
-Clinic confirms a time (commit 2 adds the endpoint)
+Clinic confirms a time (commit 2: the ConfirmBooking endpoint)
   │  booking stored in Cosmos DB, appointment_at set
   ▼
 Azure Functions (timer trigger, daily 17:00 Sydney time)
@@ -108,14 +108,20 @@ Two fields deserve a note:
 ├── shared/
 │   ├── __init__.py
 │   ├── reminders.py             # pure reminder rules (no Azure imports)
+│   ├── confirm.py               # pure confirm rules (commit 2, no Azure imports)
 │   └── sender.py                # swappable sender (log stub for now)
 ├── SendReminders/               # timer trigger, daily 17:00
+│   ├── __init__.py
+│   └── function.json
+├── ConfirmBooking/              # HTTP trigger (commit 2)
 │   ├── __init__.py
 │   └── function.json
 └── tests/
     ├── conftest.py
     ├── test_reminders.py        # due rule, message text, parsing
-    └── test_reminder_function.py  # trigger wiring, with faked Cosmos DB
+    ├── test_reminder_function.py  # trigger wiring, with faked Cosmos DB
+    ├── test_confirm.py          # confirm rules, no Azure needed
+    └── test_confirm_function.py  # endpoint wiring, with faked Cosmos DB
 ```
 
 ## Stack — same as the finished cases
@@ -189,6 +195,81 @@ month, day of week).
   run is a failure the operator can see — a silent partial run
   would leave patients un-reminded with nothing in the log.
 
+## The confirm endpoint (commit 2)
+
+`ConfirmBooking` is an HTTP trigger, `POST /api/ConfirmBooking/{bookingId}`
+(function-level auth — the caller passes the function key). The
+clinic calls it once a time is agreed with the patient; until then
+the booking has no slot and nothing to remind about.
+
+```bash
+curl -X POST "http://localhost:7071/api/ConfirmBooking/B-1?code=<function key>" \
+  -H "Content-Type: application/json" \
+  -d '{"appointment_at": "2026-12-08T10:30:00+11:00"}'
+```
+
+```json
+{
+  "id": "B-1",
+  "booking_id": "B-1",
+  "name": "Alex Chen",
+  "phone": "+61412345678",
+  "condition_id": "PH-001",
+  "condition": "Lower back pain",
+  "practitioner": "Emma Walsh",
+  "session_type": "initial",
+  "duration_min": 60,
+  "price_aud": 120,
+  "appointment_at": "2026-12-08T10:30:00+11:00",
+  "appointment_date": "2026-12-08",
+  "reminder_sent": false,
+  "reminded_at": ""
+}
+```
+
+The booking id can also come from `booking_id` in the JSON body
+when the route has no id, and `practitioner` in the body overrides
+the practitioner's name on the stored booking (the clinic reassigns
+a slot to another practitioner). Duration and price always come
+from the stored booking, never from the request — a caller cannot
+re-price an appointment by confirming it.
+
+Three rules decide whether a time can be confirmed, all in
+`shared/confirm.py` with no Azure imports, so they are testable
+without Cosmos DB:
+
+1. **The time must carry a timezone offset.** A naive value is
+   rejected (400), not assumed to be Sydney time — the same rule
+   as the reminder parsing. A 10:30 given in UTC is 21:30 in
+   Sydney, and the clinic is closed.
+2. **The appointment must be in the future** (422 when it is in
+   the past).
+3. **The appointment must fit inside clinic hours, 08:00–18:00
+   Sydney time** (422). The start must be at or after 08:00 and
+   the end (start + duration) at or before 18:00 — a 60-minute
+   appointment at 17:30 ends at 18:30, so it does not fit, even
+   though it starts inside hours. Hours are judged in Sydney
+   time, not in the offset the caller happened to use.
+
+A fourth rule is checked by the endpoint: **no double-booking
+the practitioner** (422). Two appointments clash when their
+half-open windows [start, start+duration) intersect — an
+appointment starting exactly when the previous one ends is
+fine, so back-to-back bookings are allowed. Appointments for
+another practitioner never clash.
+
+The status codes follow one taxonomy: 400 = the request itself
+is malformed (bad JSON, missing booking id or time, a time with
+no offset); 404 = no booking with that id; 409 = the booking is
+already confirmed for a *different* time (re-book instead of
+confirming again — silently moving an appointment would text
+the patient about a time they never agreed to); 422 = the
+request parses but the booking cannot be confirmed (past,
+outside clinic hours, double-booked, or a stored booking with
+no usable duration or price). Confirming the *same* time twice
+is a 200 with the stored document — a retry after a lost
+response changes nothing and does not error.
+
 ## Local run
 
 Prerequisites: an Azure account, Azure Functions Core Tools
@@ -206,7 +287,7 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 21 tests, no Azure needed
+python -m pytest tests/ -q   # 52 tests, no Azure needed
 func start
 ```
 
@@ -216,10 +297,11 @@ with the master key from `local.settings.json` — the Functions
 host prints it on start).
 
 > The local `func start` run has **not** been verified yet — the
-> tests above were run locally (21/21 passed), but no function
+> tests above were run locally (52/52 passed), but no function
 > host was started in this environment. The first end-to-end
-> run (a seeded booking for tomorrow → one reminder logged) is
-> the thing to confirm before calling the case done.
+> run (confirm a booking, then a seeded booking for tomorrow →
+> one reminder logged) is the thing to confirm before calling
+> the case done.
 
 ## Cost and cleanup
 
@@ -241,7 +323,7 @@ host prints it on start).
 python -m pytest tests/ -q
 ```
 
-21 tests, all local, no Azure needed: parsing (Sydney date vs
+52 tests, all local, no Azure needed: parsing (Sydney date vs
 UTC date at midnight, naive datetimes rejected, missing fields),
 the phone rule (+61 mobiles only), the due rule (tomorrow only,
 already-reminded / bad-phone / bad-document skipped), the message
@@ -249,16 +331,30 @@ text (every booking fact present, contact line only when set),
 the Cosmos round trip, and the trigger wiring with faked Cosmos
 DB (one due booking sent and marked, already-reminded / bad-phone
 / unparseable skipped, the query asks for tomorrow's unsent
-bookings, an unknown sender name raises).
+bookings, an unknown sender name raises). Commit 2 adds 31: the
+confirm rules (happy path, Sydney date from a UTC offset, naive /
+garbage / past rejected, before-opening and ending-after-close
+rejected, opening and closing times exactly allowed, hours judged
+in Sydney time, duration and price from the booking) and the
+overlap rule (clash, back-to-back allowed, different
+practitioner, unparseable stored appointments skipped), plus the
+endpoint wiring with faked Cosmos DB (happy path, booking id
+from the body, practitioner override, already-confirmed same
+time 200 with no write, different time 409, missing booking
+404, bad body / missing time / naive time 400, outside hours /
+past / double-booked 422, back-to-back 200).
 
-## Build plan — case 1 of 5 (2026-12-04)
+## Build plan — case 2 of 5 (2026-12-05)
 
-- **Commit 1 (today):** scaffold + README + reminder rules +
-  timer function (this commit). The sender logs the reminder;
-  no SMS leaves the machine yet.
-- **Commit 2:** the confirm endpoint — an HTTP trigger that sets
-  `appointment_at` on a booking once the clinic confirms the
-  time (clinic hours, no double-booking the practitioner).
+- **Commit 1 (2026-12-04):** scaffold + README + reminder rules +
+  timer function. The sender logs the reminder; no SMS leaves
+  the machine yet.
+- **Commit 2 (today):** the confirm endpoint — an HTTP trigger
+  that sets `appointment_at` on a booking once the clinic
+  confirms the time (clinic hours 08:00–18:00 Sydney time, no
+  double-booking the practitioner, idempotent on the same time,
+  409 on a different time). The rules live in
+  `shared/confirm.py` with no Azure imports.
 - **Commit 3:** the real SMS sender — Azure Communication
   Services, behind the `REMINDER_SENDER` switch, with the log
   sender kept for local runs.
@@ -269,8 +365,9 @@ bookings, an unknown sender name raises).
 
 ## Case status
 
-Commit 1 of 5. What the case delivers today: the reminder rule
-is written, tested and honest about its limits — one timer run,
-tomorrow's appointments, one text each, bad records visible in
-the log instead of silently skipped. What it does not do yet:
-confirm a booking's time, or send a real text.
+Commit 2 of 5. What the case delivers today: a booking can be
+confirmed into a slot — the time is validated (offset, future,
+clinic hours), the practitioner cannot be double-booked, and
+confirming the same time twice is a safe retry — and the timer
+picks the confirmed appointment up on its next run. What it
+does not do yet: send a real text.
