@@ -19,10 +19,11 @@ Flow, one run:
    reminded, with a +61 mobile. Unparseable documents and
    un-sendable numbers are logged and skipped, so one bad record
    never stops the day's reminders.
-4. The reminder is sent (shared.sender — logged for now, real SMS
-   in commit 3), then ``reminder_sent`` is set on the document.
-   The flag is the idempotency: a re-run, or a duplicate timer
-   firing, finds the flag set and sends nothing twice.
+4. The reminder is sent (shared.sender — logged by default, real
+   SMS via Communication Services when REMINDER_SENDER=acs),
+   then ``reminder_sent`` is set on the document. The flag is
+   the idempotency: a re-run, or a duplicate timer firing, finds
+   the flag set and sends nothing twice.
 
 Poison handling follows the finished cases: a transient failure
 (Cosmos DB down, sender down) raises, so the runtime retries it;
@@ -33,7 +34,9 @@ appointment.
 Environment variables (local.settings.json locally, app settings
 in Azure — never commit the real values):
   COSMOS_ENDPOINT, COSMOS_KEY, COSMOS_DATABASE, COSMOS_CONTAINER,
-  REMINDER_SENDER (default "log"), CLINIC_CONTACT (optional).
+  REMINDER_SENDER (default "log"; "acs" sends real SMS),
+  ACS_CONNECTION_STRING, ACS_SENDER_PHONE (both required when
+  the sender is "acs"), CLINIC_CONTACT (optional).
 """
 
 import logging

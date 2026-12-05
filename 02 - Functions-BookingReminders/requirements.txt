@@ -8,3 +8,8 @@
 # latest that applies. Versions verified on PyPI 4 Dec 2026.
 azure-functions==1.26.0
 azure-cosmos==4.17.1
+# azure-communication-sms 1.1.0 is the latest stable on PyPI,
+# verified 6 Dec 2026 (pip index versions: 1.1.0, 1.0.1, 1.0.0).
+# The real SMS sender (shared/sender.py, commit 3) — imported
+# lazily, so the log sender still works without it installed.
+azure-communication-sms==1.1.0

@@ -30,7 +30,8 @@ Azure Functions (timer trigger, daily 17:00 Sydney time)
   │     reminder_sent = false
   │  2. Build the reminder text from the booking
   │     (name, condition, practitioner, day, time, length, price)
-  │  3. Send it (logged for now — real SMS in commit 3)
+  │  3. Send it (logged by default — real SMS via Communication
+  │     Services when REMINDER_SENDER=acs, commit 3)
   │  4. Mark reminder_sent on the document
   ▼
 Patient's phone
@@ -109,7 +110,7 @@ Two fields deserve a note:
 │   ├── __init__.py
 │   ├── reminders.py             # pure reminder rules (no Azure imports)
 │   ├── confirm.py               # pure confirm rules (commit 2, no Azure imports)
-│   └── sender.py                # swappable sender (log stub for now)
+│   └── sender.py                # swappable sender (log stub + real ACS SMS)
 ├── SendReminders/               # timer trigger, daily 17:00
 │   ├── __init__.py
 │   └── function.json
@@ -132,6 +133,7 @@ Two fields deserve a note:
 | Database | Cosmos DB (NoSQL API), container `bookings`, partition key `/phone` | The reminder is sent per patient; a patient lookup is by phone |
 | azure-functions | 1.26.0, **not** 2.x | 2.x needs Python 3.13+; on 3.12 the 1.x line is the latest that applies |
 | azure-cosmos | 4.17.1 | The Cosmos DB SDK; the finished register case used it unpinned, this case pins it |
+| azure-communication-sms | 1.1.0 | The real SMS sender (commit 3); verified on PyPI 6 Dec 2026 |
 | Tests | pytest 9.2.0 | Same as the thumbnail pipeline case |
 
 Versions verified on PyPI 4 Dec 2026 and pinned exactly — a rebuild
@@ -194,6 +196,44 @@ month, day of week).
   transient, so it propagates, the runtime retries it, and the
   run is a failure the operator can see — a silent partial run
   would leave patients un-reminded with nothing in the log.
+
+## The sender — log vs real SMS (commit 3)
+
+`shared/sender.py` is the one place the reminder leaves the
+machine. The timer calls `send_reminder(phone, message)` and
+never imports an SMS provider; which sender runs is decided by
+the `REMINDER_SENDER` setting.
+
+| Sender | What happens | When to use it |
+|---|---|---|
+| `log` (default) | The reminder is written to the log, nothing is sent | Local runs, tests, and any environment with no SMS provider |
+| `acs` | A real SMS goes out via Azure Communication Services | The deployed function, and local runs once an ACS resource exists |
+
+With `acs`, the client is built lazily from the app settings —
+`ACS_CONNECTION_STRING` (from the portal) and
+`ACS_SENDER_PHONE` (the ACS-provisioned number the text comes
+from). The SDK import lives inside the function, so importing
+`shared.sender` never needs azure-communication-sms installed;
+only the `acs` path does.
+
+Two rules, both deliberate:
+
+- **Missing settings fail loudly, never fall back to logging.**
+  With `REMINDER_SENDER=acs` and either `ACS_CONNECTION_STRING`
+  or `ACS_SENDER_PHONE` unset, `send_reminder` raises a
+  `ValueError`. A reminder the clinic thinks was sent but was
+  only logged is worse than an error — the patient never gets
+  the text and nobody knows.
+- **A failure inside the SMS client propagates.** The timer
+  treats it as transient, the runtime retries, and the run is a
+  failure the operator can see. The `reminder_sent` flag is only
+  set after a successful send, so a retry does not double-text.
+
+> No real SMS has been sent from this case yet — there is no
+> ACS resource or connection string in this environment, so the
+> `acs` path is tested with a fake client only (see Tests). The
+> first real text, to the clinic's own number, is the thing to
+> confirm before calling the case done.
 
 ## The confirm endpoint (commit 2)
 
@@ -283,11 +323,16 @@ cp local.settings.json.example local.settings.json
 # Fill in COSMOS_ENDPOINT and COSMOS_KEY in local.settings.json
 # (from the portal — never commit the real values), and set
 # CLINIC_CONTACT to the clinic's number if reminders should
-# carry it.
+# carry it. To send real SMS locally, also set
+# REMINDER_SENDER=acs plus ACS_CONNECTION_STRING and
+# ACS_SENDER_PHONE (from the Communication Services resource in
+# the portal — never commit the real values). With
+# REMINDER_SENDER left at "log", reminders are only logged and
+# no SMS provider is needed.
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 52 tests, no Azure needed
+python -m pytest tests/ -q   # 58 tests, no Azure needed
 func start
 ```
 
@@ -297,11 +342,12 @@ with the master key from `local.settings.json` — the Functions
 host prints it on start).
 
 > The local `func start` run has **not** been verified yet — the
-> tests above were run locally (52/52 passed), but no function
-> host was started in this environment. The first end-to-end
-> run (confirm a booking, then a seeded booking for tomorrow →
-> one reminder logged) is the thing to confirm before calling
-> the case done.
+> tests above were run locally (58/58 passed), but no function
+> host was started in this environment, and no real SMS has been
+> sent (no ACS resource / connection string here). The first
+> end-to-end run (confirm a booking, then a seeded booking for
+> tomorrow → one real reminder text) is the thing to confirm
+> before calling the case done.
 
 ## Cost and cleanup
 
@@ -323,7 +369,7 @@ host prints it on start).
 python -m pytest tests/ -q
 ```
 
-52 tests, all local, no Azure needed: parsing (Sydney date vs
+58 tests, all local, no Azure needed: parsing (Sydney date vs
 UTC date at midnight, naive datetimes rejected, missing fields),
 the phone rule (+61 mobiles only), the due rule (tomorrow only,
 already-reminded / bad-phone / bad-document skipped), the message
@@ -342,9 +388,14 @@ endpoint wiring with faked Cosmos DB (happy path, booking id
 from the body, practitioner override, already-confirmed same
 time 200 with no write, different time 409, missing booking
 404, bad body / missing time / naive time 400, outside hours /
-past / double-booked 422, back-to-back 200).
+past / double-booked 422, back-to-back 200). Commit 3 adds 6:
+the sender (default is log, unknown sender raises, the ACS
+sender with a fake client sends to the right phone with the
+right message from the configured number, missing
+ACS_CONNECTION_STRING or ACS_SENDER_PHONE raises instead of
+falling back to logging, a client failure propagates).
 
-## Build plan — case 2 of 5 (2026-12-05)
+## Build plan — case 3 of 5 (2026-12-06)
 
 - **Commit 1 (2026-12-04):** scaffold + README + reminder rules +
   timer function. The sender logs the reminder; no SMS leaves
@@ -355,9 +406,14 @@ past / double-booked 422, back-to-back 200).
   double-booking the practitioner, idempotent on the same time,
   409 on a different time). The rules live in
   `shared/confirm.py` with no Azure imports.
-- **Commit 3:** the real SMS sender — Azure Communication
-  Services, behind the `REMINDER_SENDER` switch, with the log
-  sender kept for local runs.
+- **Commit 3 (2026-12-06):** the real SMS sender — Azure
+  Communication Services, behind the `REMINDER_SENDER` switch
+  (`log` stays the default for local runs), with the log sender
+  kept. Missing ACS settings fail loudly instead of silently
+  logging, and a client failure propagates so the timer retries.
+  No real SMS has been sent in this environment yet — no ACS
+  resource exists here, so the sender is tested with a fake
+  client only.
 - **Commit 4:** the no-show report — bookings with no reminder
   (bad phone, unparseable time) listed for the clinic, the same
   idea as the thumbnail pipeline's poison-blob report.
@@ -365,9 +421,14 @@ past / double-booked 422, back-to-back 200).
 
 ## Case status
 
-Commit 2 of 5. What the case delivers today: a booking can be
+Commit 3 of 5. What the case delivers today: a booking can be
 confirmed into a slot — the time is validated (offset, future,
 clinic hours), the practitioner cannot be double-booked, and
 confirming the same time twice is a safe retry — and the timer
-picks the confirmed appointment up on its next run. What it
-does not do yet: send a real text.
+picks the confirmed appointment up on its next run and now
+sends it as a real SMS when `REMINDER_SENDER=acs` (logged by
+default, so local runs still need no SMS provider). What it
+does not do yet: send a real text in this environment — no ACS
+resource or connection string exists here, so the `acs` path
+has only been tested against a fake client; the first real
+text, to the clinic's own number, is still to be confirmed.
