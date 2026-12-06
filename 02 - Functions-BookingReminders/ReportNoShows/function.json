@@ -1,0 +1,11 @@
+{
+  "bindings": [
+    {
+      "direction": "in",
+      "name": "mytimer",
+      "schedule": "0 0 8 * * *",
+      "type": "timerTrigger"
+    }
+  ],
+  "scriptFile": "__init__.py"
+}

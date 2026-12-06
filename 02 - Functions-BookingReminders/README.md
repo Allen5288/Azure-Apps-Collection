@@ -110,11 +110,15 @@ Two fields deserve a note:
 │   ├── __init__.py
 │   ├── reminders.py             # pure reminder rules (no Azure imports)
 │   ├── confirm.py               # pure confirm rules (commit 2, no Azure imports)
-│   └── sender.py                # swappable sender (log stub + real ACS SMS)
+│   ├── sender.py                # swappable sender (log stub + real ACS SMS)
+│   └── report.py                # pure no-show rules (commit 4, no Azure imports)
 ├── SendReminders/               # timer trigger, daily 17:00
 │   ├── __init__.py
 │   └── function.json
 ├── ConfirmBooking/              # HTTP trigger (commit 2)
+│   ├── __init__.py
+│   └── function.json
+├── ReportNoShows/               # timer trigger, daily 08:00 (commit 4)
 │   ├── __init__.py
 │   └── function.json
 └── tests/
@@ -122,7 +126,9 @@ Two fields deserve a note:
     ├── test_reminders.py        # due rule, message text, parsing
     ├── test_reminder_function.py  # trigger wiring, with faked Cosmos DB
     ├── test_confirm.py          # confirm rules, no Azure needed
-    └── test_confirm_function.py  # endpoint wiring, with faked Cosmos DB
+    ├── test_confirm_function.py  # endpoint wiring, with faked Cosmos DB
+    ├── test_sender.py           # log vs ACS sender (commit 3)
+    └── test_report.py           # no-show rate, follow-up, CSV, timer wiring
 ```
 
 ## Stack — same as the finished cases
@@ -310,6 +316,75 @@ no usable duration or price). Confirming the *same* time twice
 is a 200 with the stored document — a retry after a lost
 response changes nothing and does not error.
 
+## 2026-12-07 — Day 4: no-show report
+
+Sending reminders is only half the job — the clinic also needs
+to know who did not turn up, and who to call about it. A second
+timer, `ReportNoShows`, runs once a day at 08:00 Sydney time
+(`0 0 8 * * *`) and reports on the previous seven days: the
+no-show rate, and the bookings that need a follow-up call. The
+report is **logged, not sent** — there is no email or SMS
+output in this commit, on purpose. The clinic reads it in
+Application Insights; a report that texts itself to somebody is
+a new sender, not a report.
+
+The rules live in `shared/report.py`, pure Python with no Azure
+imports, and read only the fields this case already stores —
+no new schema is invented:
+
+- **`noShowRate(bookings, start, end)`** → `{total, confirmed,
+  noShow, noShowRate}`. `total` is every document dated in the
+  window (Sydney dates, inclusive), `confirmed` is the ones with
+  a parseable appointment time, `noShow` is the confirmed ones
+  whose time has passed with no attendance recorded, and the
+  rate is `noShow / confirmed` as a 0–1 float. An empty window
+  is a 0.0 rate, not an error — the clinic had nobody booked,
+  not everybody no-show.
+- **`bookingsNeedingFollowUp(bookings, now)`** — the bookings
+  the clinic should call, earliest first. A booking needs a call
+  when its slot is more than two hours in the past and no
+  attendance was recorded, whether or not a reminder went out:
+  confirmed but no reminder sent (bad phone, or the timer never
+  picked it up — the patient was never warned), or reminded but
+  the patient never confirmed attendance. Two hours is the grace
+  period: a patient half an hour late is still coming; a
+  patient two hours late is not. Attended bookings, future
+  bookings, and bookings with no slot are never listed.
+- **`renderReport(bookings, start, end)`** → a `Report` with a
+  plain-text summary and a CSV string. The CSV has one row per
+  booking dated in the window, sorted by date then time, with
+  columns `date, patient, phone, status, remindersSent, outcome`
+  — `remindersSent` is 0 or 1 (the store keeps a flag, not a
+  count), `status` is confirmed/unconfirmed, `outcome` is
+  attended / no-show / upcoming / unconfirmed.
+
+What the clinic learns from it: which days lose patients (the
+rate over a week is enough to see a pattern — one practitioner,
+one weekday — and short enough that the follow-up list stays
+callable in a day), and exactly who to call, with the reason
+per booking. The window ends yesterday, not today: today's
+appointments have not happened yet, and a rate over
+appointments still in the future would count patients who are
+about to arrive.
+
+The honest limit, stated in the report itself: **the store does
+not record attendance yet** — there is no attendance field and
+no endpoint that sets one. So a past appointment with no
+attendance recorded counts as a no-show, and until the clinic
+records attendance the rate is an **upper bound**, not a
+verified no-show rate: a patient who attended but was never
+marked attended counts as a no-show. The report prints that
+caveat whenever it applies. The functions read an optional
+`attended` flag when it is present, so the day the clinic
+starts recording attendance the same report becomes exact,
+with no code change here. Recording attendance is the natural
+commit-5-adjacent step, after deployment.
+
+The same honest limits from before still hold: no real ACS
+resource or connection string exists in this environment, so no
+real SMS has been sent, and the local `func start` run is still
+unverified.
+
 ## Local run
 
 Prerequisites: an Azure account, Azure Functions Core Tools
@@ -332,17 +407,18 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 58 tests, no Azure needed
+python -m pytest tests/ -q   # 81 tests, no Azure needed
 func start
 ```
 
 The timer fires at 17:00; to run it on demand locally, use the
 admin endpoint (`POST http://localhost:7071/admin/functions/SendReminders`
 with the master key from `local.settings.json` — the Functions
-host prints it on start).
+host prints it on start). The report timer is the same shape
+(`POST http://localhost:7071/admin/functions/ReportNoShows`).
 
 > The local `func start` run has **not** been verified yet — the
-> tests above were run locally (58/58 passed), but no function
+> tests above were run locally (81/81 passed), but no function
 > host was started in this environment, and no real SMS has been
 > sent (no ACS resource / connection string here). The first
 > end-to-end run (confirm a booking, then a seeded booking for
@@ -354,6 +430,8 @@ host prints it on start).
 - Consumption plan: you pay per execution, not per server. One
   timer run a day is one execution; at clinic volume (tens of
   bookings a day) the whole case is inside the free grant, ~$0.
+  The report timer adds one more execution a day — the same
+  free grant, still ~$0.
 - Cosmos DB: serverless or the free tier fits a clinic's
   booking volume — a few dozen reads and writes a day. Confirm
   the numbers for the deployment region in the Azure pricing
@@ -369,7 +447,7 @@ host prints it on start).
 python -m pytest tests/ -q
 ```
 
-58 tests, all local, no Azure needed: parsing (Sydney date vs
+81 tests, all local, no Azure needed: parsing (Sydney date vs
 UTC date at midnight, naive datetimes rejected, missing fields),
 the phone rule (+61 mobiles only), the due rule (tomorrow only,
 already-reminded / bad-phone / bad-document skipped), the message
@@ -393,14 +471,26 @@ the sender (default is log, unknown sender raises, the ACS
 sender with a fake client sends to the right phone with the
 right message from the configured number, missing
 ACS_CONNECTION_STRING or ACS_SENDER_PHONE raises instead of
-falling back to logging, a client failure propagates).
+falling back to logging, a client failure propagates). Commit 4
+adds 23: the no-show rate (empty window is 0, rate math, all
+no-show, all attended, future appointments excluded, window
+filtering, unconfirmed and unparseable times counted in total
+but not confirmed, bookings with no date excluded entirely),
+the follow-up list (no reminder past the 2h grace, within the
+grace excluded, reminded with no attendance, attended and
+future excluded, bad phone still listed, earliest first), the
+rendered report (CSV header and exact columns, row values,
+text counts and rate, the attendance caveat shown only when
+attendance is unrecorded), and the timer wiring with faked
+Cosmos DB (returns the report, the query asks for the 7-day
+range, empty window is a 0 rate with a header-only CSV).
 
-## Build plan — case 3 of 5 (2026-12-06)
+## Build plan — case 4 of 5 (2026-12-07)
 
 - **Commit 1 (2026-12-04):** scaffold + README + reminder rules +
   timer function. The sender logs the reminder; no SMS leaves
   the machine yet.
-- **Commit 2 (today):** the confirm endpoint — an HTTP trigger
+- **Commit 2 (2026-12-05):** the confirm endpoint — an HTTP trigger
   that sets `appointment_at` on a booking once the clinic
   confirms the time (clinic hours 08:00–18:00 Sydney time, no
   double-booking the practitioner, idempotent on the same time,
@@ -414,21 +504,32 @@ falling back to logging, a client failure propagates).
   No real SMS has been sent in this environment yet — no ACS
   resource exists here, so the sender is tested with a fake
   client only.
-- **Commit 4:** the no-show report — bookings with no reminder
-  (bad phone, unparseable time) listed for the clinic, the same
-  idea as the thumbnail pipeline's poison-blob report.
+- **Commit 4 (2026-12-07):** the no-show report — a second timer
+  (08:00 daily) over the previous seven days: the no-show rate,
+  the follow-up list (no reminder sent, or reminded with no
+  attendance recorded, more than 2h past the slot), and a CSV
+  per booking. Logged, not sent — no email or SMS output. The
+  rate is an upper bound until the clinic records attendance:
+  the store has no attendance field yet, and the report says
+  so.
 - **Commit 5:** deployment + cost at real volume.
 
 ## Case status
 
-Commit 3 of 5. What the case delivers today: a booking can be
+Commit 4 of 5. What the case delivers today: a booking can be
 confirmed into a slot — the time is validated (offset, future,
 clinic hours), the practitioner cannot be double-booked, and
 confirming the same time twice is a safe retry — and the timer
 picks the confirmed appointment up on its next run and now
 sends it as a real SMS when `REMINDER_SENDER=acs` (logged by
-default, so local runs still need no SMS provider). What it
-does not do yet: send a real text in this environment — no ACS
-resource or connection string exists here, so the `acs` path
-has only been tested against a fake client; the first real
-text, to the clinic's own number, is still to be confirmed.
+default, so local runs still need no SMS provider). And every
+morning the clinic gets a no-show report for the last seven
+days: the rate, who to call and why, and a CSV of every booking
+in the window. What it does not do yet: send a real text in
+this environment — no ACS resource or connection string exists
+here, so the `acs` path has only been tested against a fake
+client; the first real text, to the clinic's own number, is
+still to be confirmed. And the report's rate is an upper bound,
+not a verified no-show rate, until the clinic records
+attendance — a patient who attended but was never marked
+attended counts as a no-show.
