@@ -1,5 +1,7 @@
 # Azure Deployment Project Collections
 
+> **Live Interactive Showcase:** [allen5288.github.io/Azure-Apps-Collection](https://allen5288.github.io/Azure-Apps-Collection/) · **Main Portfolio:** [allen5288.github.io](https://allen5288.github.io/)
+
 A collection of Azure serverless applications and deployment patterns, built with Azure Functions and other Azure services. Each project is a working example of a real deployment pattern — not just a code snippet — with its own detailed README explaining the architecture, setup, and trade-offs.
 
 ## 🎯 Overview
@@ -61,6 +63,18 @@ Upload an image to Blob Storage and a thumbnail comes back: a blob trigger fires
 **Status:** Commit 1 of 5 landed 2026-11-29 — scaffold, blob trigger, resize logic, and 14 tests. Next: more sizes (128/256/512), then an upload endpoint, a poison-blob report, and deployment + cost.
 
 [📖 View Project Details](./01%20-%20BlobTrigger-ThumbnailPipeline/README.md)
+
+### 02 - Functions-BookingReminders
+
+**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger), Cosmos DB, Azure Communication Services (SMS)
+
+**Architecture:** Scheduled reminder workflow for a Sydney physiotherapy clinic
+
+A booking confirmation endpoint (`ConfirmBooking`) validates Sydney clinic hours (08:00–18:00) and double-booking overlaps, then a daily 17:00 Sydney timer trigger (`SendReminders`) texts every patient with an appointment tomorrow via Azure Communication Services and records `reminder_sent = true` so no appointment receives two reminders.
+
+**Status:** Active daily build (Day 3 of 5 — pure rules, confirm endpoint, and ACS SMS integration in place).
+
+[📖 View Project Details](./02%20-%20Functions-BookingReminders/README.md)
 
 ## 🚀 Getting Started
 

@@ -1,0 +1,1077 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Interactive Azure Functions serverless architecture showcase by Allen Xie — Async User Register API (Cosmos DB + Service Bus), live Canvas Blob Thumbnail Pipeline, and Sydney Physio Clinic Timer Reminder Simulator.">
+<link rel="icon" href="data:,">
+<title>Azure Apps Collection — Interactive Serverless Showcase | Allen Xie</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Public+Sans:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,500;0,8..60,600;1,8..60,500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f6f6f1;
+    --bg-soft:#eeeee6;
+    --surface:#ffffff;
+    --surface2:#eeeee6;
+    --ink:#121613;
+    --ink-2:#3a443d;
+    --muted:#5b655f;
+    --line:#dddcd2;
+    --line-strong:#c6c4b8;
+    --accent:#0a6b4f;
+    --accent-ink:#ffffff;
+    --accent-soft:#dff0e8;
+    --azure:#005a9e;
+    --azure-soft:#e1effa;
+    --amber:#9a5b13;
+    --amber-soft:#fdf0d5;
+    --danger:#a61b1b;
+    --danger-soft:#fbe8e8;
+    --code-bg:#111714;
+    --code-ink:#d9e8de;
+    --code-dim:#7d8f83;
+    --radius:16px;
+    --shadow:0 1px 2px rgba(18,22,19,.04),0 10px 28px -16px rgba(18,22,19,.12);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0e1210;
+      --bg-soft:#141a17;
+      --surface:#171c19;
+      --surface2:#1e2420;
+      --ink:#edf2ee;
+      --ink-2:#c4cec7;
+      --muted:#9aa8a0;
+      --line:#2a332e;
+      --line-strong:#39443d;
+      --accent:#3ecf9b;
+      --accent-ink:#07120c;
+      --accent-soft:#17362b;
+      --azure:#5bb3f5;
+      --azure-soft:#11293d;
+      --amber:#eab354;
+      --amber-soft:#352811;
+      --danger:#f87171;
+      --danger-soft:#3a1717;
+      --code-bg:#080a09;
+      --code-ink:#d9e8de;
+      --code-dim:#7d8f83;
+      --shadow:0 1px 2px rgba(0,0,0,.35),0 14px 32px -18px rgba(0,0,0,.65);
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion: reduce){
+    html{scroll-behavior:auto}
+    *,*::before,*::after{animation:none!important;transition:none!important}
+  }
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"Public Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+    font-size:16px;
+    line-height:1.58;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+  .serif{font-family:"Source Serif 4",Georgia,serif}
+  .mono{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+  .wrap{max-width:1140px;margin:0 auto;padding:0 22px}
+
+  .topbar{
+    position:sticky;top:0;z-index:40;
+    background:color-mix(in srgb,var(--bg) 90%,transparent);
+    backdrop-filter:blur(10px);
+    -webkit-backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--line);
+  }
+  .topbar-in{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:60px;flex-wrap:wrap;padding:6px 0}
+  .top-left{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .back-portfolio{
+    display:inline-flex;align-items:center;gap:6px;
+    font-size:13.5px;font-weight:700;color:var(--ink-2);
+    background:var(--surface);border:1px solid var(--line-strong);
+    padding:7px 12px;border-radius:999px;min-height:36px;
+  }
+  .back-portfolio:hover{background:var(--surface2);color:var(--ink);text-decoration:none}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:-.015em;color:var(--ink)}
+  .mark{
+    width:36px;height:36px;border-radius:10px;
+    background:var(--ink);color:var(--bg);
+    display:grid;place-items:center;
+    font-family:"IBM Plex Mono",monospace;font-size:12px;font-weight:600;
+  }
+  .nav{display:flex;gap:4px;flex-wrap:wrap}
+  .nav a{color:var(--ink-2);font-size:14px;font-weight:600;padding:8px 12px;border-radius:8px;min-height:38px;display:inline-flex;align-items:center}
+  .nav a:hover{background:var(--surface2);color:var(--ink);text-decoration:none}
+
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    min-height:42px;padding:9px 16px;border-radius:10px;
+    font:inherit;font-size:14px;font-weight:700;cursor:pointer;
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+    transition:transform .12s ease,background .15s ease,border-color .15s ease;
+  }
+  .btn:hover{background:var(--surface2);text-decoration:none}
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .btn.primary:hover{background:color-mix(in srgb,var(--accent) 88%,#000)}
+  .btn.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .btn.sm{min-height:36px;padding:6px 12px;font-size:13px}
+
+  .hero{padding:46px 0 24px}
+  .mirror-strip{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+    background:var(--surface);border:1px solid var(--line);border-radius:12px;
+    padding:10px 14px;margin-bottom:22px;font-size:13.5px;
+  }
+  .mirror-links{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .cloud-pill{
+    display:inline-flex;align-items:center;gap:6px;
+    padding:5px 11px;border-radius:999px;font-weight:700;font-size:12.5px;
+    border:1px solid var(--line-strong);color:var(--ink-2);background:var(--bg);
+  }
+  .cloud-pill.current{background:var(--azure-soft);color:var(--azure);border-color:color-mix(in srgb,var(--azure) 35%,transparent)}
+  .cloud-pill:hover{background:var(--surface2);text-decoration:none}
+  .hero-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:30px;align-items:start}
+  .domain-tag{
+    display:inline-flex;align-items:center;gap:8px;
+    background:var(--azure-soft);color:var(--azure);
+    font-family:"IBM Plex Mono",monospace;font-size:12.5px;font-weight:600;
+    padding:6px 11px;border-radius:999px;
+  }
+  h1{
+    font-family:"Source Serif 4",Georgia,serif;
+    font-weight:600;font-size:clamp(34px,4.8vw,54px);line-height:1.06;letter-spacing:-.02em;
+    margin:14px 0 14px;
+  }
+  h1 em{font-style:italic;color:var(--accent)}
+  .lead{font-size:17.5px;color:var(--ink-2);max-width:640px;margin:0}
+  .hero-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:24px}
+  .stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:15px}
+  .stat strong{font-family:"Source Serif 4",Georgia,serif;font-size:28px;display:block;line-height:1.1}
+  .stat span{font-size:13px;color:var(--muted);font-weight:600}
+
+  .terminal{
+    background:var(--code-bg);color:var(--code-ink);border-radius:var(--radius);
+    border:1px solid var(--line);box-shadow:var(--shadow);overflow:hidden;
+  }
+  .terminal-head{display:flex;align-items:center;gap:7px;padding:11px 16px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .terminal-head i{width:10px;height:10px;border-radius:50%;background:#3a4740;display:block}
+  .terminal-head span{margin-left:6px;font-size:12px;color:var(--code-dim)}
+  .terminal pre{margin:0;padding:18px;font-size:12.5px;line-height:1.68;white-space:pre-wrap;overflow-x:auto}
+  .terminal b{color:#7ee2b8;font-weight:600}
+
+  .section{padding:34px 0}
+  .sec-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+  .sec-head h2{font-family:"Source Serif 4",Georgia,serif;font-size:clamp(26px,3.2vw,34px);font-weight:600;letter-spacing:-.015em;margin:0}
+  .sec-head p{color:var(--muted);margin:6px 0 0;max-width:660px}
+
+  .controls{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  .search{flex:1;min-width:220px}
+  .search input{
+    width:100%;padding:11px 15px;border-radius:999px;
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
+    font:inherit;font-size:14.5px;min-height:44px;
+  }
+  .pills{display:flex;gap:8px;flex-wrap:wrap}
+  .pill{
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);
+    padding:8px 14px;border-radius:999px;font:inherit;font-size:13.5px;font-weight:700;cursor:pointer;min-height:42px;
+  }
+  .pill.active{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .card{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;
+  }
+  .card-top{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+  .tag{font-family:"IBM Plex Mono",monospace;font-size:11.2px;font-weight:600;padding:4px 9px;border-radius:999px;background:var(--surface2);color:var(--ink-2)}
+  .tag.live{background:var(--accent-soft);color:var(--accent)}
+  .tag.azure{background:var(--azure-soft);color:var(--azure)}
+  .card h3{margin:0;font-family:"Source Serif 4",Georgia,serif;font-size:21px;font-weight:600;line-height:1.22}
+  .card p{margin:0;color:var(--ink-2);font-size:14.5px}
+  .stack{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-family:"IBM Plex Mono",monospace;font-size:11.5px;border:1px solid var(--line-strong);padding:3px 8px;border-radius:999px;color:var(--ink-2);background:var(--bg)}
+  .path{font-family:"IBM Plex Mono",monospace;font-size:11.5px;background:var(--bg-soft);padding:7px 9px;border-radius:8px;color:var(--ink-2);word-break:break-all}
+  .card-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+
+  /* Labs */
+  .lab-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .lab-tab{
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);
+    padding:10px 15px;border-radius:10px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;min-height:44px;
+  }
+  .lab-tab.active{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .lab-panel{
+    background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius);
+    box-shadow:var(--shadow);overflow:hidden;
+  }
+  .lab-panel[hidden]{display:none}
+  .lab-head{
+    background:var(--ink);color:var(--bg);padding:14px 20px;
+    display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+  }
+  .lab-head span{font-family:"IBM Plex Mono",monospace;font-size:12px;opacity:.82}
+  .lab-body{padding:20px}
+
+  .flow-wrap{
+    background:var(--bg-soft);border:1px solid var(--line);border-radius:14px;
+    padding:14px;overflow-x:auto;margin-bottom:18px;
+  }
+  .flow-svg{width:100%;min-width:680px;height:auto;display:block}
+  .node-box{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.6;transition:stroke .2s,fill .2s}
+  .node-box.active{fill:var(--accent-soft);stroke:var(--accent);stroke-width:2.5}
+  .node-box.warn{fill:var(--amber-soft);stroke:var(--amber);stroke-width:2.5}
+  .node-box.err{fill:var(--danger-soft);stroke:var(--danger);stroke-width:2.5}
+  .node-title{fill:var(--ink);font-family:"Public Sans",sans-serif;font-size:12.5px;font-weight:800}
+  .node-sub{fill:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:10.5px}
+  .edge{stroke:var(--line-strong);stroke-width:2;fill:none}
+  .edge.active{stroke:var(--accent);stroke-width:3}
+  .edge.err{stroke:var(--danger);stroke-width:3}
+
+  .lab-grid{display:grid;grid-template-columns:1fr 1.08fr;gap:18px;align-items:start}
+  .form-box{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .field input,.field select{
+    width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--line-strong);
+    background:var(--surface);color:var(--ink);font:inherit;font-size:14px;
+  }
+  .two-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .console-box{
+    background:var(--code-bg);color:var(--code-ink);border-radius:14px;padding:16px;
+    font-family:"IBM Plex Mono",monospace;font-size:12px;line-height:1.65;
+  }
+  .console-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,.12)}
+  .console-log{max-height:300px;overflow-y:auto;white-space:pre-wrap;word-break:break-word}
+  .log-ok{color:#7ee2b8}
+  .log-warn{color:#f6c46b}
+  .log-err{color:#fca5a5}
+  .log-dim{color:#8da194}
+
+  /* Thumbnails grid */
+  .drop-zone{
+    display:block;border:2px dashed var(--line-strong);border-radius:12px;padding:15px;text-align:center;
+    background:var(--surface);cursor:pointer;margin-bottom:12px;
+  }
+  .drop-zone:hover{border-color:var(--accent)}
+  .thumb-results{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+  .thumb-card{
+    background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;
+    display:flex;flex-direction:column;gap:8px;align-items:center;text-align:center;
+  }
+  .thumb-card img{max-width:100%;max-height:150px;border-radius:8px;border:1px solid var(--line);background:var(--surface2)}
+  .thumb-meta{font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--muted)}
+
+  /* Booking list & SMS */
+  .booking-list{display:grid;gap:8px;margin-top:12px}
+  .booking-item{
+    background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+    display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13.5px;
+  }
+  .sms-bubble{
+    background:var(--accent-soft);color:var(--ink);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);
+    border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:8px;line-height:1.5;
+  }
+
+  .ext-box{background:var(--ink);color:var(--bg);border-radius:var(--radius);padding:24px;display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+  .ext-box p{margin:6px 0 0;opacity:.82;max-width:650px}
+
+  footer{border-top:1px solid var(--line);padding:30px 0 46px;margin-top:26px;font-size:14px;color:var(--muted)}
+  .switcher{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 18px}
+  .switcher a{
+    padding:6px 12px;border-radius:999px;border:1px solid var(--line-strong);
+    background:var(--surface);color:var(--ink-2);font-weight:600;font-size:13px;
+  }
+  .switcher a.current{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+
+  @media (max-width:920px){
+    .hero-grid,.grid,.lab-grid,.thumb-results,.two-fields{grid-template-columns:1fr}
+    .nav{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <div class="top-left">
+      <a class="back-portfolio" href="https://allen5288.github.io/#work">← Portfolio</a>
+      <div class="brand">
+        <div class="mark">AZ</div>
+        <div>Azure Apps Collection</div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Page sections">
+      <a href="#projects">Projects</a>
+      <a href="#lab">Interactive Labs</a>
+      <a href="#add">Add Next Case</a>
+    </nav>
+    <a class="btn dark sm" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">GitHub Repo ↗</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="mirror-strip">
+      <span><strong>Three Azure Function Trigger Types:</strong> HTTP + Service Bus (00), Blob Storage Trigger (01), and Daily Timer Trigger (02)</span>
+      <div class="mirror-links">
+        <a class="cloud-pill" href="https://allen5288.github.io/AWS-Apps-Collection/">← AWS Mirror</a>
+        <span class="cloud-pill current">Azure (Current)</span>
+        <a class="cloud-pill" href="https://allen5288.github.io/GCP-Apps-Collection/">GCP Live Mirror →</a>
+      </div>
+    </div>
+
+    <div class="hero-grid">
+      <div>
+        <span class="domain-tag">Azure Functions v4 · Python 3.12 · Cosmos DB &amp; Service Bus</span>
+        <h1>Three serverless <em>Azure triggers</em>, running right in your browser.</h1>
+        <p class="lead">Every Azure pattern in this repo separates pure Python business rules from Azure I/O so they’re testable without cloud credentials — which also lets this showcase run real Canvas JPEG thumbnail resizing, clinic double-booking rules, and Service Bus trace flows live.</p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#lab">Try All 3 Interactive Labs ↓</a>
+          <a class="btn" href="#projects">Browse 3 Cases</a>
+        </div>
+        <div class="stats">
+          <div class="stat"><strong id="projCount">3</strong><span>Azure Function apps</span></div>
+          <div class="stat"><strong>3</strong><span>Trigger patterns</span></div>
+          <div class="stat"><strong>100%</strong><span>Pure-rule unit tested</span></div>
+        </div>
+      </div>
+
+      <div class="terminal" aria-label="Azure repository layout">
+        <div class="terminal-head"><i></i><i></i><i></i><span>azure-apps-collection — triggers</span></div>
+        <pre><b>Azure-Apps-Collection/</b>
+├─ docs/index.html                         ← this showcase
+├─ 00 - AzureFunctions-AsyncUserRegisterApi/ (HTTP + Service Bus)
+│  └─ RegisterUser (202) → Cosmos DB → ProcessRegistration → SendWelcome
+├─ 01 - BlobTrigger-ThumbnailPipeline/      (Blob Storage + Pillow)
+│  └─ UploadImage → images/ → CreateThumbnail (128/256/512) → thumbnails/
+└─ 02 - Functions-BookingReminders/         (Timer + ACS SMS)
+   └─ ConfirmBooking (08:00-18:00) → SendReminders (17:00 Sydney) → SMS</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="projects">
+    <div class="sec-head">
+      <div>
+        <h2>Azure Cases Directory</h2>
+        <p>Filter by Azure trigger type or open any case directly in its interactive simulator below.</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="search"><input id="searchInput" type="search" placeholder="Search Cosmos DB, Service Bus, Blob, Pillow, SMS..." aria-label="Search Azure projects"></div>
+      <div class="pills" id="filterPills">
+        <button class="pill active" type="button" data-filter="all">All</button>
+        <button class="pill" type="button" data-filter="messaging">HTTP &amp; Service Bus</button>
+        <button class="pill" type="button" data-filter="blob">Blob Trigger</button>
+        <button class="pill" type="button" data-filter="timer">Timer &amp; SMS</button>
+      </div>
+    </div>
+    <div class="grid" id="projectGrid"></div>
+  </section>
+
+  <section class="section" id="lab">
+    <div class="sec-head">
+      <div>
+        <h2>Interactive Azure Trigger Labs</h2>
+        <p>Switch between the three Azure Functions triggers: Service Bus registration, real Canvas JPEG thumbnail generation, and Sydney physio clinic SMS reminders.</p>
+      </div>
+    </div>
+
+    <div class="lab-tabs" role="tablist">
+      <button class="lab-tab active" type="button" role="tab" aria-selected="true" data-lab="reg">00 · Async Register (Cosmos + Service Bus)</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="thumb">01 · Real Blob Thumbnail Pipeline (128/256/512)</button>
+      <button class="lab-tab" type="button" role="tab" aria-selected="false" data-lab="remind">02 · Clinic Booking &amp; 17:00 Timer SMS</button>
+    </div>
+
+    <!-- LAB 1: Async User Register -->
+    <div class="lab-panel" id="lab-reg">
+      <div class="lab-head">
+        <strong>00 - AzureFunctions-AsyncUserRegisterApi · HTTP + Service Bus Flow</strong>
+        <span>Azure mirror of AWS-Apps-Collection/00 &amp; GCP-Apps-Collection/00</span>
+      </div>
+      <div class="lab-body">
+        <div class="flow-wrap">
+          <svg class="flow-svg" viewBox="0 0 880 120" role="img" aria-label="Azure Functions Service Bus flow">
+            <path id="az-e1" class="edge" d="M168 60 L226 60"/>
+            <path id="az-e2" class="edge" d="M406 60 L464 60"/>
+            <path id="az-e3" class="edge" d="M644 60 L702 60"/>
+            <g transform="translate(10,20)">
+              <rect id="az-n1" class="node-box" width="158" height="80" rx="12"/>
+              <text x="14" y="32" class="node-title">RegisterUser HTTP</text>
+              <text x="14" y="51" class="node-sub">POST /api/register</text>
+              <text x="14" y="66" class="node-sub">Validate + 202</text>
+            </g>
+            <g transform="translate(226,20)">
+              <rect id="az-n2" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="32" class="node-title">Cosmos DB NoSQL</text>
+              <text x="14" y="51" class="node-sub">Partition: /user_id</text>
+              <text x="14" y="66" class="node-sub">status: pending</text>
+            </g>
+            <g transform="translate(464,20)">
+              <rect id="az-n3" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="32" class="node-title">Service Bus Topic</text>
+              <text x="14" y="51" class="node-sub">ProcessRegistration</text>
+              <text x="14" y="66" class="node-sub">status: active</text>
+            </g>
+            <g transform="translate(702,20)">
+              <rect id="az-n4" class="node-box" width="168" height="80" rx="12"/>
+              <text x="14" y="32" class="node-title">SendWelcome Fn</text>
+              <text x="14" y="51" class="node-sub">welcome_sent: true</text>
+              <text x="14" y="66" class="node-sub">Idempotent key</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="lab-grid">
+          <div class="form-box">
+            <div class="field"><label for="azName">Name</label><input id="azName" value="Sam Chen"></div>
+            <div class="field"><label for="azEmail">Email</label><input id="azEmail" value="sam.chen@example.com"></div>
+            <div class="field"><label for="azIdem">Idempotency Key (optional, max 64 chars)</label><input id="azIdem" value="reg-2026-sydney-001"></div>
+            <div class="two-fields">
+              <button class="btn primary" type="button" id="azRunRegBtn">▶ POST /api/register</button>
+              <button class="btn" type="button" id="azReplayBtn">↻ Replay Same Key</button>
+            </div>
+            <p style="font-size:13px;color:var(--muted);margin:12px 0 0">Matches <span class="mono">shared/models.py</span>: deterministic UUIDv5 (<span class="mono">registration_id_for(idempotency_key)</span>) guarantees replayed retries reuse the same <span class="mono">/user_id</span> partition document.</p>
+          </div>
+          <div class="console-box">
+            <div class="console-head"><span>AZURE FUNCTIONS TRACE</span><span id="azRegStatus" class="log-dim">Ready</span></div>
+            <div class="console-log" id="azRegLog">Submit a registration or click “Replay Same Key” to see deterministic idempotency in Cosmos DB + Service Bus.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LAB 2: Real Canvas Blob Thumbnail Pipeline -->
+    <div class="lab-panel" id="lab-thumb" hidden>
+      <div class="lab-head">
+        <strong>01 - BlobTrigger-ThumbnailPipeline · Live Browser JPEG Resizer</strong>
+        <span>Mirrors shared/images.py (128 / 256 / 512 px · aspect-ratio kept · no upscaling)</span>
+      </div>
+      <div class="lab-body">
+        <div class="flow-wrap">
+          <svg class="flow-svg" viewBox="0 0 880 116" role="img" aria-label="Azure Blob Trigger Thumbnail Pipeline">
+            <path id="bl-e1" class="edge" d="M168 58 L230 58"/>
+            <path id="bl-e2" class="edge" d="M410 58 L472 58"/>
+            <path id="bl-e3" class="edge" d="M652 58 L710 58"/>
+            <g transform="translate(10,18)">
+              <rect id="bl-n1" class="node-box" width="158" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">UploadImage HTTP</text>
+              <text x="14" y="50" class="node-sub">PUT images/&lt;name&gt;</text>
+              <text x="14" y="65" class="node-sub">Validate decodeable</text>
+            </g>
+            <g transform="translate(230,18)">
+              <rect id="bl-n2" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">Blob Trigger Event</text>
+              <text x="14" y="50" class="node-sub">CreateThumbnail Fn</text>
+              <text x="14" y="65" class="node-sub">Single RGB decode</text>
+            </g>
+            <g transform="translate(472,18)">
+              <rect id="bl-n3" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">3× JPEG Thumbnails</text>
+              <text x="14" y="50" class="node-sub">-thumb-small (128px)</text>
+              <text x="14" y="65" class="node-sub">-thumb (256) / -large</text>
+            </g>
+            <g transform="translate(710,18)">
+              <rect id="bl-n4" class="node-box" width="160" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">thumbnails/ Blob</text>
+              <text x="14" y="50" class="node-sub">Quality 85% JPEG</text>
+              <text x="14" y="65" class="node-sub">Corrupt → Poison Q</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="lab-grid">
+          <div class="form-box">
+            <label class="drop-zone" for="blobFileInput">
+              <strong>Upload any PNG / JPEG / WebP from your computer</strong><br>
+              <span style="font-size:13px;color:var(--muted)">Runs real JPEG resizing in your browser via HTML5 Canvas — or pick a sample below</span>
+              <input id="blobFileInput" type="file" accept="image/*" style="display:none">
+            </label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <button class="btn sm primary" type="button" data-sample="harbour">Sample: Sydney Harbour Listing (1200×800)</button>
+              <button class="btn sm" type="button" data-sample="cafe">Sample: Espresso Counter (900×900)</button>
+              <button class="btn sm" type="button" data-sample="tiny">Sample: Tiny Icon (96×72 — No Upscale!)</button>
+            </div>
+            <div id="blobOriginalInfo" style="font-size:13px;color:var(--muted)">Pick an image or sample to watch the real JPEG outputs appear on the right.</div>
+          </div>
+
+          <div>
+            <div class="console-box" style="margin-bottom:12px">
+              <div class="console-head"><span>BLOB TRIGGER PIPELINE OUTPUT</span><span id="blobStatus" class="log-dim">Ready</span></div>
+              <div class="console-log" id="blobLog">Click a sample image or upload a photo to generate real 128px, 256px, and 512px JPEG thumbnails.</div>
+            </div>
+          </div>
+        </div>
+        <div class="thumb-results" id="thumbResults"></div>
+      </div>
+    </div>
+
+    <!-- LAB 3: Clinic Booking Reminders -->
+    <div class="lab-panel" id="lab-remind" hidden>
+      <div class="lab-head">
+        <strong>02 - Functions-BookingReminders · ConfirmBooking + 17:00 AEST Timer Trigger</strong>
+        <span>Mirrors shared/confirm.py &amp; shared/reminders.py (Sydney Physio Clinic)</span>
+      </div>
+      <div class="lab-body">
+        <div class="flow-wrap">
+          <svg class="flow-svg" viewBox="0 0 880 116" role="img" aria-label="Azure Timer Trigger Booking Reminder Flow">
+            <path id="tm-e1" class="edge" d="M178 58 L236 58"/>
+            <path id="tm-e2" class="edge" d="M416 58 L474 58"/>
+            <path id="tm-e3" class="edge" d="M654 58 L712 58"/>
+            <g transform="translate(10,18)">
+              <rect id="tm-n1" class="node-box" width="168" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">ConfirmBooking</text>
+              <text x="14" y="50" class="node-sub">08:00–18:00 Sydney</text>
+              <text x="14" y="65" class="node-sub">No overlap check</text>
+            </g>
+            <g transform="translate(236,18)">
+              <rect id="tm-n2" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">Cosmos DB Store</text>
+              <text x="14" y="50" class="node-sub">appointment_date</text>
+              <text x="14" y="65" class="node-sub">reminder_sent=false</text>
+            </g>
+            <g transform="translate(474,18)">
+              <rect id="tm-n3" class="node-box" width="180" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">Timer Trigger 17:00</text>
+              <text x="14" y="50" class="node-sub">Query target=tomorrow</text>
+              <text x="14" y="65" class="node-sub">Skip already sent</text>
+            </g>
+            <g transform="translate(712,18)">
+              <rect id="tm-n4" class="node-box" width="158" height="80" rx="12"/>
+              <text x="14" y="31" class="node-title">ACS SMS Sender</text>
+              <text x="14" y="50" class="node-sub">Send exact SMS</text>
+              <text x="14" y="66" class="node-sub">Mark reminder_sent</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="lab-grid">
+          <div class="form-box">
+            <h3 style="margin:0 0 10px;font-size:16px">1. Confirm a Clinic Booking (<span class="mono">POST /api/confirm</span>)</h3>
+            <div class="two-fields">
+              <div class="field"><label for="bkPatient">Patient Name</label><input id="bkPatient" value="Maya Patel"></div>
+              <div class="field"><label for="bkPhone">AU Mobile</label><input id="bkPhone" value="+61412345678"></div>
+            </div>
+            <div class="two-fields">
+              <div class="field">
+                <label for="bkService">Condition &amp; Session</label>
+                <select id="bkService">
+                  <option value="Lower back pain|60|120">Lower back pain (60 min · $120)</option>
+                  <option value="Runner's knee|45|95">Runner's knee (45 min · $95)</option>
+                  <option value="Neck stiffness|30|75">Neck stiffness (30 min · $75)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="bkPract">Practitioner</label>
+                <select id="bkPract">
+                  <option value="Emma Walsh">Emma Walsh</option>
+                  <option value="Liam O'Connor">Liam O'Connor</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="bkSlot">Tomorrow’s Slot (Sydney Time — try 17:30 + 60m to test clinic close guard!)</label>
+              <select id="bkSlot">
+                <option value="09:30">09:30 (Inside 08:00–18:00)</option>
+                <option value="10:30">10:30 (Pre-booked for Emma Walsh — overlap test!)</option>
+                <option value="11:30">11:30 (Back-to-back after 10:30 — allowed!)</option>
+                <option value="17:30">17:30 (60-min ends 18:30 — rejected!)</option>
+              </select>
+            </div>
+            <div class="two-fields">
+              <button class="btn primary" type="button" id="confirmBkBtn">✓ Confirm Booking</button>
+              <button class="btn" type="button" id="runTimerBtn">⏰ Trigger 17:00 Sydney Timer</button>
+            </div>
+
+            <div class="booking-list" id="clinicBookingList"></div>
+          </div>
+
+          <div>
+            <div class="console-box">
+              <div class="console-head"><span>TIMER &amp; ACS SMS OUTPUT</span><span id="timerStatus" class="log-dim">Waiting for 17:00 trigger</span></div>
+              <div class="console-log" id="timerLog">Try confirming a booking (or testing the 10:30 overlap / 17:30 after-hours rules), then press “Trigger 17:00 Sydney Timer”. Running the timer a second time skips already-reminded bookings.</div>
+            </div>
+            <div id="smsPreviewArea"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="add">
+    <div class="ext-box">
+      <div>
+        <h2 class="serif" style="margin:0;font-size:26px">Daily builds stay easy to publish</h2>
+        <p>Add a new Azure Functions case folder, append one record to the <span class="mono">PROJECTS</span> array in <span class="mono">docs/index.html</span>, and push to <span class="mono">main</span>. GitHub Pages updates automatically.</p>
+      </div>
+      <a class="btn primary" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">Browse Azure Codebase ↗</a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <strong>Explore all 8 collection showcases</strong>
+    <div class="switcher">
+      <a href="https://allen5288.github.io/">← Main Portfolio</a>
+      <a href="https://allen5288.github.io/AI-Apps-Collection/">AI &amp; RAG</a>
+      <a href="https://allen5288.github.io/AWS-Apps-Collection/">AWS</a>
+      <a class="current" href="https://allen5288.github.io/Azure-Apps-Collection/">Azure</a>
+      <a href="https://allen5288.github.io/GCP-Apps-Collection/">GCP</a>
+      <a href="https://allen5288.github.io/NodeJS-Apps-Collection/">Node.js</a>
+      <a href="https://allen5288.github.io/Python-Apps-Collection/">Python</a>
+      <a href="https://allen5288.github.io/React-Apps-Collection/">React</a>
+      <a href="https://allen5288.github.io/Devops-Apps-Collection/">DevOps</a>
+    </div>
+    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">github.com/Allen5288/Azure-Apps-Collection</a></div>
+  </div>
+</footer>
+
+<script>
+const PROJECTS = [
+  {
+    id: "async-reg",
+    category: "messaging",
+    badge: "Finished · AWS/GCP Mirror",
+    badgeClass: "live",
+    title: "00 · Async User Register API",
+    summary: "Python Azure Functions v4 HTTP + Service Bus topic/queue triggers backed by Cosmos DB (/user_id partition) with deterministic UUIDv5 idempotency keys.",
+    stack: ["Python 3.12", "Azure Functions", "Cosmos DB", "Service Bus"],
+    path: "00 - AzureFunctions-AsyncUserRegisterApi/",
+    labTarget: "reg"
+  },
+  {
+    id: "blob-thumbs",
+    category: "blob",
+    badge: "Finished · 5/5 Commits",
+    badgeClass: "live",
+    title: "01 · Blob Trigger Thumbnail Pipeline",
+    summary: "Storage blob trigger watches uploads to images/, decodes once with Pillow, emits 128/256/512 px JPEGs to thumbnails/ without upscaling, and routes corrupt blobs to a poison report.",
+    stack: ["Python 3.12", "Blob Trigger", "Pillow", "Poison Queue"],
+    path: "01 - BlobTrigger-ThumbnailPipeline/",
+    labTarget: "thumb"
+  },
+  {
+    id: "booking-reminders",
+    category: "timer",
+    badge: "Active Daily Case (Day 3/5)",
+    badgeClass: "azure",
+    title: "02 · Physio Clinic Booking Reminders",
+    summary: "HTTP booking confirmation enforcing Sydney clinic hours (08:00–18:00) & overlap checks, paired with a daily 17:00 Sydney Timer Trigger sending SMS via Azure Communication Services.",
+    stack: ["Azure Functions", "Timer Trigger", "Cosmos DB", "ACS SMS"],
+    path: "02 - Functions-BookingReminders/",
+    labTarget: "remind"
+  }
+];
+
+let activeFilter = "all";
+const registeredKeys = new Map();
+
+function esc(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderProjects() {
+  const q = (document.getElementById("searchInput").value || "").toLowerCase();
+  const list = PROJECTS.filter((p) => {
+    const okCat = activeFilter === "all" || p.category === activeFilter;
+    const hay = `${p.title} ${p.summary} ${p.stack.join(" ")} ${p.path}`.toLowerCase();
+    return okCat && hay.indexOf(q) !== -1;
+  });
+  document.getElementById("projCount").textContent = PROJECTS.length;
+  document.getElementById("projectGrid").innerHTML = list.map((p) => `
+    <article class="card">
+      <div class="card-top">
+        <span class="tag">${esc(p.category)}</span>
+        <span class="tag ${esc(p.badgeClass)}">${esc(p.badge)}</span>
+      </div>
+      <h3>${esc(p.title)}</h3>
+      <p>${esc(p.summary)}</p>
+      <div class="stack">${p.stack.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</div>
+      <div class="path">${esc(p.path)}</div>
+      <div class="card-foot">
+        <button class="btn primary sm" type="button" data-open-lab="${esc(p.labTarget)}">Open Lab ↓</button>
+        <a class="btn sm" href="https://github.com/Allen5288/Azure-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener">Code ↗</a>
+      </div>
+    </article>
+  `).join("");
+  document.querySelectorAll("[data-open-lab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      switchLab(b.getAttribute("data-open-lab"));
+      document.getElementById("lab").scrollIntoView({ behavior: "smooth" });
+    });
+  });
+}
+
+function switchLab(id) {
+  document.querySelectorAll(".lab-tab").forEach((t) => {
+    const on = t.getAttribute("data-lab") === id;
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  ["reg", "thumb", "remind"].forEach((k) => {
+    document.getElementById("lab-" + k).hidden = k !== id;
+  });
+}
+
+function resetNodes(ids) {
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove("active", "warn", "err");
+  });
+}
+
+function logLine(box, cls, text) {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.textContent = text;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+/* Lab 1: Async Register */
+function runAzureRegister(isReplay) {
+  const name = (document.getElementById("azName").value || "").trim();
+  const email = (document.getElementById("azEmail").value || "").trim().toLowerCase();
+  const idem = (document.getElementById("azIdem").value || "").trim() || ("auto-" + Date.now());
+  const log = document.getElementById("azRegLog");
+  const status = document.getElementById("azRegStatus");
+  resetNodes(["az-n1", "az-n2", "az-n3", "az-n4", "az-e1", "az-e2", "az-e3"]);
+  log.innerHTML = "";
+
+  if (!name || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email)) {
+    document.getElementById("az-n1").classList.add("err");
+    status.textContent = "400 Validation Error";
+    logLine(log, "log-err", `HTTP 400 { "errors": ["email must be a valid email address", "name is required"] }`);
+    return;
+  }
+
+  document.getElementById("az-n1").classList.add("active");
+  logLine(log, "log-dim", `→ POST /api/register { email: "${email}", name: "${name}", idempotency_key: "${idem}" }`);
+
+  if (registeredKeys.has(idem) || isReplay && registeredKeys.has(idem)) {
+    const uid = registeredKeys.get(idem);
+    document.getElementById("az-e1").classList.add("active");
+    document.getElementById("az-n2").classList.add("warn");
+    status.textContent = "202 Idempotent Replay";
+    logLine(log, "log-warn", `Deterministic registration_id_for("${idem}") → ${uid}`);
+    logLine(log, "log-ok", `Cosmos DB item already exists in partition /user_id="${uid}" — no duplicate user created!`);
+    return;
+  }
+
+  const uid = "uid-" + Math.random().toString(16).slice(2, 10) + "-" + idem.slice(0, 6);
+  registeredKeys.set(idem, uid);
+  status.textContent = "202 Accepted";
+  logLine(log, "log-ok", `← HTTP 202 { "user_id": "${uid}", "status": "pending" }`);
+
+  setTimeout(() => {
+    document.getElementById("az-e1").classList.add("active");
+    document.getElementById("az-n2").classList.add("active");
+    logLine(log, "log-ok", `Cosmos DB upsert → /user_id="${uid}", status="pending"`);
+  }, 240);
+
+  setTimeout(() => {
+    document.getElementById("az-e2").classList.add("active");
+    document.getElementById("az-n3").classList.add("active");
+    logLine(log, "log-ok", `Service Bus ProcessRegistration → status="active", emitted welcome event`);
+  }, 560);
+
+  setTimeout(() => {
+    document.getElementById("az-e3").classList.add("active");
+    document.getElementById("az-n4").classList.add("active");
+    status.textContent = "202 → Active & Welcomed";
+    logLine(log, "log-ok", `SendWelcome → welcome_sent=true persisted for ${email}`);
+  }, 880);
+}
+
+/* Lab 2: Real Canvas JPEG Thumbnail Pipeline */
+function formatBytes(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+function resizeCanvasToJpeg(img, maxPx, quality) {
+  return new Promise((resolve) => {
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxPx / Math.max(w, h)); // Never upscale
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const c = document.createElement("canvas");
+    c.width = tw;
+    c.height = th;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, tw, th);
+    ctx.drawImage(img, 0, 0, tw, th);
+    c.toBlob((blob) => {
+      resolve({ blob, url: URL.createObjectURL(blob), width: tw, height: th, size: blob.size });
+    }, "image/jpeg", quality);
+  });
+}
+
+async function processBlobImage(imgElement, filename, origSizeBytes) {
+  const log = document.getElementById("blobLog");
+  const status = document.getElementById("blobStatus");
+  const results = document.getElementById("thumbResults");
+  resetNodes(["bl-n1", "bl-n2", "bl-n3", "bl-n4", "bl-e1", "bl-e2", "bl-e3"]);
+  log.innerHTML = "";
+  results.innerHTML = "";
+
+  const w = imgElement.naturalWidth || imgElement.width;
+  const h = imgElement.naturalHeight || imgElement.height;
+  document.getElementById("blobOriginalInfo").innerHTML = `Original: <strong>${esc(filename)}</strong> (${w}×${h}, ${formatBytes(origSizeBytes)})`;
+
+  document.getElementById("bl-n1").classList.add("active");
+  document.getElementById("bl-e1").classList.add("active");
+  document.getElementById("bl-n2").classList.add("active");
+  status.textContent = "Resizing...";
+  logLine(log, "log-dim", `→ Blob trigger fired for images/${filename} (${w}×${h})`);
+
+  const specs = [
+    { label: "small", maxPx: 128, suffix: "-thumb-small.jpg" },
+    { label: "medium", maxPx: 256, suffix: "-thumb.jpg" },
+    { label: "large", maxPx: 512, suffix: "-thumb-large.jpg" }
+  ];
+  const stem = filename.replace(/\.[^.]+$/, "");
+
+  const outputs = [];
+  for (const spec of specs) {
+    const res = await resizeCanvasToJpeg(imgElement, spec.maxPx, 0.85);
+    outputs.push({ ...spec, ...res, outName: `${stem}${spec.suffix}` });
+    logLine(log, "log-ok", `✓ thumbnails/${stem}${spec.suffix} → ${res.width}×${res.height} JPEG (${formatBytes(res.size)})`);
+  }
+
+  document.getElementById("bl-e2").classList.add("active");
+  document.getElementById("bl-n3").classList.add("active");
+  document.getElementById("bl-e3").classList.add("active");
+  document.getElementById("bl-n4").classList.add("active");
+  status.textContent = "3 thumbnails written";
+
+  results.innerHTML = outputs.map((o) => `
+    <div class="thumb-card">
+      <strong class="mono">${esc(o.label)} (${o.maxPx}px box)</strong>
+      <img src="${o.url}" alt="${esc(o.outName)}">
+      <div class="thumb-meta">${o.width}×${o.height} · ${formatBytes(o.size)}</div>
+      <a class="btn sm" href="${o.url}" download="${esc(o.outName)}">Download JPEG ↓</a>
+    </div>
+  `).join("");
+}
+
+function makeSampleCanvasImage(kind) {
+  const c = document.createElement("canvas");
+  if (kind === "tiny") { c.width = 96; c.height = 72; }
+  else if (kind === "cafe") { c.width = 900; c.height = 900; }
+  else { c.width = 1200; c.height = 800; }
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
+  if (kind === "harbour") { grad.addColorStop(0, "#0a6b4f"); grad.addColorStop(1, "#005a9e"); }
+  else if (kind === "cafe") { grad.addColorStop(0, "#7c4a21"); grad.addColorStop(1, "#d99b52"); }
+  else { grad.addColorStop(0, "#3a443d"); grad.addColorStop(1, "#0a6b4f"); }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  ctx.fillStyle = "rgba(255,255,255,0.16)";
+  ctx.beginPath();
+  ctx.arc(c.width * 0.72, c.height * 0.35, Math.min(c.width, c.height) * 0.24, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `bold ${Math.max(11, Math.round(c.width / 18))}px sans-serif`;
+  ctx.fillText(kind === "harbour" ? "SYDNEY HARBOUR LISTING" : kind === "cafe" ? "MARRICKVILLE CAFE" : "96×72 ICON", c.width * 0.08, c.height * 0.52);
+
+  c.toBlob((blob) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => processBlobImage(img, `${kind}-sample.png`, blob.size);
+    img.src = url;
+  }, "image/png");
+}
+
+/* Lab 3: Clinic Booking & 17:00 Timer Reminders */
+const clinicBookings = [
+  {
+    id: "bk-101",
+    name: "Alex Chen",
+    phone: "+61410222333",
+    condition: "Lower back pain",
+    practitioner: "Emma Walsh",
+    time: "10:30",
+    duration: 60,
+    price: 120,
+    reminder_sent: false
+  }
+];
+
+function toMins(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function fmtTime12(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  const suffix = h < 12 ? "am" : "pm";
+  const h12 = h % 12 || 12;
+  return `${h12}:${String(m).padStart(2, "0")}${suffix}`;
+}
+
+function tomorrowLabel() {
+  const d = new Date(Date.now() + 86400000);
+  return d.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+function renderBookings() {
+  const list = document.getElementById("clinicBookingList");
+  list.innerHTML = clinicBookings.map((b) => `
+    <div class="booking-item">
+      <div>
+        <strong>${esc(b.name)}</strong> · ${esc(b.condition)} (${b.duration}m, $${b.price})<br>
+        <span class="mono" style="font-size:12px;color:var(--muted)">Tomorrow ${esc(b.time)} · ${esc(b.practitioner)} · ${esc(b.phone)}</span>
+      </div>
+      <span class="tag ${b.reminder_sent ? "live" : "azure"}">${b.reminder_sent ? "reminder_sent: true" : "reminder_sent: false"}</span>
+    </div>
+  `).join("");
+}
+
+function confirmClinicBooking() {
+  const name = (document.getElementById("bkPatient").value || "").trim();
+  const phone = (document.getElementById("bkPhone").value || "").trim();
+  const [condition, durStr, priceStr] = document.getElementById("bkService").value.split("|");
+  const duration = Number(durStr);
+  const price = Number(priceStr);
+  const practitioner = document.getElementById("bkPract").value;
+  const slot = document.getElementById("bkSlot").value;
+  const log = document.getElementById("timerLog");
+  const status = document.getElementById("timerStatus");
+
+  resetNodes(["tm-n1", "tm-n2", "tm-n3", "tm-n4", "tm-e1", "tm-e2", "tm-e3"]);
+  log.innerHTML = "";
+  document.getElementById("tm-n1").classList.add("active");
+
+  if (!name || !/^\+\d{8,15}$/.test(phone)) {
+    document.getElementById("tm-n1").classList.add("err");
+    status.textContent = "400 Invalid Input";
+    logLine(log, "log-err", "HTTP 400: Patient name and E.164 phone (e.g. +61412345678) are required.");
+    return;
+  }
+
+  const startMin = toMins(slot);
+  const endMin = startMin + duration;
+  if (startMin < 8 * 60 || endMin > 18 * 60) {
+    document.getElementById("tm-n1").classList.add("err");
+    status.textContent = "400 Outside Clinic Hours";
+    const endH = String(Math.floor(endMin / 60)).padStart(2, "0");
+    const endM = String(endMin % 60).padStart(2, "0");
+    logLine(log, "log-err", `HTTP 400 ValueError: appointment must fit inside clinic hours 08:00-18:00 Sydney time (requested ${slot}-${endH}:${endM})`);
+    return;
+  }
+
+  const clash = clinicBookings.find((ex) => {
+    if (ex.practitioner !== practitioner) return false;
+    const exStart = toMins(ex.time);
+    const exEnd = exStart + ex.duration;
+    return startMin < exEnd && exStart < endMin;
+  });
+
+  if (clash) {
+    document.getElementById("tm-n1").classList.add("err");
+    status.textContent = "409 Double Booked";
+    logLine(log, "log-err", `HTTP 409 is_double_booked: ${practitioner} already has ${clash.name} at ${clash.time} (${clash.duration} min)`);
+    return;
+  }
+
+  const newBk = {
+    id: "bk-" + (100 + clinicBookings.length + 1),
+    name, phone, condition, practitioner, time: slot, duration, price, reminder_sent: false
+  };
+  clinicBookings.push(newBk);
+  renderBookings();
+  document.getElementById("tm-e1").classList.add("active");
+  document.getElementById("tm-n2").classList.add("active");
+  status.textContent = "200 Confirmed";
+  logLine(log, "log-ok", `✓ Confirmed ${newBk.id}: ${name} with ${practitioner} tomorrow at ${slot} (${duration} min, $${price})`);
+  logLine(log, "log-dim", `Stored in Cosmos DB with reminder_sent=false — awaiting 17:00 Sydney timer.`);
+}
+
+function triggerDailyTimer() {
+  const log = document.getElementById("timerLog");
+  const status = document.getElementById("timerStatus");
+  const smsArea = document.getElementById("smsPreviewArea");
+  resetNodes(["tm-n1", "tm-n2", "tm-n3", "tm-n4", "tm-e1", "tm-e2", "tm-e3"]);
+  log.innerHTML = "";
+  smsArea.innerHTML = "";
+
+  document.getElementById("tm-n2").classList.add("active");
+  document.getElementById("tm-e2").classList.add("active");
+  document.getElementById("tm-n3").classList.add("active");
+  logLine(log, "log-dim", `⏰ SendReminders Timer Trigger fired (17:00 Australia/Sydney)`);
+
+  const due = clinicBookings.filter((b) => !b.reminder_sent);
+  if (due.length === 0) {
+    status.textContent = "0 due (Idempotent)";
+    logLine(log, "log-warn", `Query returned 0 un-reminded bookings for tomorrow — zero duplicate SMS messages sent.`);
+    return;
+  }
+
+  document.getElementById("tm-e3").classList.add("active");
+  document.getElementById("tm-n4").classList.add("active");
+  status.textContent = `${due.length} SMS sent`;
+
+  const dayStr = tomorrowLabel();
+  due.forEach((b) => {
+    b.reminder_sent = true;
+    const msg = `Hi ${b.name}, a reminder from the physio clinic: your ${b.condition} appointment with ${b.practitioner} is tomorrow, ${dayStr} at ${fmtTime12(b.time)} (${b.duration} min, $${b.price}). Please arrive a few minutes early. To reschedule, call the clinic.`;
+    logLine(log, "log-ok", `ACS SMS → ${b.phone}: sent & marked reminder_sent=true`);
+    const bubble = document.createElement("div");
+    bubble.className = "sms-bubble";
+    bubble.innerHTML = `<strong>SMS to ${esc(b.name)} (${esc(b.phone)})</strong><br>${esc(msg)}`;
+    smsArea.appendChild(bubble);
+  });
+  renderBookings();
+}
+
+document.getElementById("searchInput").addEventListener("input", renderProjects);
+document.getElementById("filterPills").addEventListener("click", (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  document.querySelectorAll("#filterPills .pill").forEach((b) => b.classList.remove("active"));
+  e.target.classList.add("active");
+  activeFilter = e.target.getAttribute("data-filter");
+  renderProjects();
+});
+document.querySelectorAll(".lab-tab").forEach((t) => t.addEventListener("click", () => switchLab(t.getAttribute("data-lab"))));
+
+document.getElementById("azRunRegBtn").addEventListener("click", () => runAzureRegister(false));
+document.getElementById("azReplayBtn").addEventListener("click", () => runAzureRegister(true));
+
+document.getElementById("blobFileInput").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.onload = () => processBlobImage(img, f.name, f.size);
+  img.src = url;
+});
+document.querySelectorAll("[data-sample]").forEach((btn) => {
+  btn.addEventListener("click", () => makeSampleCanvasImage(btn.getAttribute("data-sample")));
+});
+
+document.getElementById("confirmBkBtn").addEventListener("click", confirmClinicBooking);
+document.getElementById("runTimerBtn").addEventListener("click", triggerDailyTimer);
+
+renderProjects();
+renderBookings();
+</script>
+</body>
+</html>
