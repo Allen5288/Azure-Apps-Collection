@@ -250,3 +250,21 @@ def test_back_to_back_with_the_same_practitioner_is_200(run):
     status, _payload = _status_body(response)
     assert status == 200
     assert len(container.replaced) == 1
+
+
+def test_bad_configuration_is_500_not_400(monkeypatch):
+    """A missing Cosmos setting is a server error, not a bad request.
+
+    The endpoint validates its configuration before parsing the
+    body: a valid request must not get a confusing 400 when the
+    problem is the server's own settings.
+    """
+    monkeypatch.delenv("COSMOS_KEY", raising=False)
+    container = FakeContainer([_booking()])
+    monkeypatch.setattr(fn, "_cosmos_container", lambda: container)
+    status, payload = _status_body(
+        fn.main(_request({"appointment_at": _future_at()}))
+    )
+    assert status == 500
+    assert "COSMOS_KEY" in payload["error"]
+    assert container.replaced == []

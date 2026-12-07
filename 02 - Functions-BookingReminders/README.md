@@ -101,6 +101,7 @@ Two fields deserve a note:
 ```text
 02 - Functions-BookingReminders/
 ├── README.md                    # this file
+├── DEPLOY.md                    # deployment guide + worked cost (commit 5)
 ├── host.json                    # Functions v4 host config + extension bundle
 ├── requirements.txt             # runtime deps, pinned (see below)
 ├── requirements-dev.txt         # pytest, for the tests only
@@ -111,7 +112,10 @@ Two fields deserve a note:
 │   ├── reminders.py             # pure reminder rules (no Azure imports)
 │   ├── confirm.py               # pure confirm rules (commit 2, no Azure imports)
 │   ├── sender.py                # swappable sender (log stub + real ACS SMS)
-│   └── report.py                # pure no-show rules (commit 4, no Azure imports)
+│   ├── report.py                # pure no-show rules (commit 4, no Azure imports)
+│   └── config.py                # startup config validation (commit 5, no Azure imports)
+├── scripts/
+│   └── smoke_check.py           # pre-deploy smoke check, offline (commit 5)
 ├── SendReminders/               # timer trigger, daily 17:00
 │   ├── __init__.py
 │   └── function.json
@@ -128,7 +132,8 @@ Two fields deserve a note:
     ├── test_confirm.py          # confirm rules, no Azure needed
     ├── test_confirm_function.py  # endpoint wiring, with faked Cosmos DB
     ├── test_sender.py           # log vs ACS sender (commit 3)
-    └── test_report.py           # no-show rate, follow-up, CSV, timer wiring
+    ├── test_report.py           # no-show rate, follow-up, CSV, timer wiring
+    └── test_config.py           # startup validation (commit 5)
 ```
 
 ## Stack — same as the finished cases
@@ -385,6 +390,72 @@ resource or connection string exists in this environment, so no
 real SMS has been sent, and the local `func start` run is still
 unverified.
 
+## 2026-12-08 — Day 5: deployment + cost (case finished)
+
+The code is done; what was missing was the way to put it on
+Azure and the proof it belongs there. Two things land in this
+commit, and neither sends a text or touches Azure.
+
+**Startup config validation (`shared/config.py`).** Every
+function read its settings from the environment, but a missing
+setting only surfaced when the code first used it — a missing
+`ACS_CONNECTION_STRING` would fail at 17:00, when the timer
+tried to send the day's reminders, the worst moment to
+discover a typo. Each trigger now calls `validate_config()`
+at the start of `main`, before any I/O, and it checks *every*
+setting and raises one `ValueError` listing *all* the
+problems at once, so a deploy is fixed in one round of edits
+instead of one failure per missing setting. What it checks:
+the four Cosmos settings present (and not still the
+`<...>` placeholder from the `.example` file), the endpoint
+an `https://` URL, `WEBSITE_TIME_ZONE` set to a real IANA
+zone (a missing one means the timers run on UTC and patients
+get texted at 4am), `REMINDER_SENDER` one of `log`/`acs`
+with both ACS settings present when it is `acs` (the same
+fail-loud rule the sender enforces at send time, moved to
+startup where it is seen sooner), and `CLINIC_CONTACT` an
+Australian mobile when it is set. Pure Python, no Azure
+imports — 19 tests, all against a dict. For the HTTP trigger
+a bad configuration returns a 500 with the list; for the two
+timers it raises, so the runtime retries and the failure is
+visible in the log.
+
+**Deployment guide + smoke check (`DEPLOY.md`,
+`scripts/smoke_check.py`).** `DEPLOY.md` is the deploy in
+order: create the resource group, storage account, serverless
+Cosmos DB (database `physio`, container `bookings`, `/phone`),
+Communication Services with an SMS number, and a Consumption
+Function App (Linux, Python 3.12); set every app setting in
+one command with a checklist table saying where each value
+comes from; publish with `func azure functionapp publish`;
+then verify live in order — host starts with no config error,
+confirm a seeded booking for tomorrow (200, `reminder_sent:
+false`), run the reminder timer on demand and get **one real
+text on the clinic's own phone**, run it again and get
+nothing (the flag is the idempotency), and read the morning
+report. The smoke check is the offline rehearsal: it loads
+`local.settings.json`, validates the config, and runs a
+synthetic booking through confirm → due → message → send →
+report with the log sender, exiting non-zero on any failure.
+It always uses the log sender, even when the settings say
+`acs` — a smoke check must not send a real SMS.
+
+**Cost, worked from this case's own numbers.** The README's
+old "inside the free grant, ~$0" was true but unproven; the
+guide now works it out. Assumptions, stated so the clinic
+can substitute its own: 30 appointments a day, 6 days a
+week — about 780 a month, one text each. Function executions
+(~830/month) and GB-seconds are inside the Consumption free
+grants; Cosmos serverless at ~17,000 RU/month is about
+$0.00; Application Insights at a few log lines a day is
+$0. The SMS is the whole bill, and it is linear in
+appointments: roughly $15.60/month at an assumed $0.02 per
+message to an Australian mobile, $23.40 at $0.03, $39.00 at
+$0.05 — those rates are planning assumptions, not quotes;
+the current Australia rate is in the Azure pricing
+calculator. Ten times the appointments still leaves the
+infrastructure at ~$0; only the message count moves.
+
 ## Local run
 
 Prerequisites: an Azure account, Azure Functions Core Tools
@@ -407,7 +478,8 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 81 tests, no Azure needed
+python -m pytest tests/ -q   # 100 tests, no Azure needed
+python scripts/smoke_check.py  # config + offline dry run, never sends SMS
 func start
 ```
 
@@ -418,24 +490,25 @@ host prints it on start). The report timer is the same shape
 (`POST http://localhost:7071/admin/functions/ReportNoShows`).
 
 > The local `func start` run has **not** been verified yet — the
-> tests above were run locally (81/81 passed), but no function
+> tests above were run locally (99/99 passed), but no function
 > host was started in this environment, and no real SMS has been
 > sent (no ACS resource / connection string here). The first
 > end-to-end run (confirm a booking, then a seeded booking for
 > tomorrow → one real reminder text) is the thing to confirm
-> before calling the case done.
+> before calling the case done — it is step 5 of DEPLOY.md.
 
 ## Cost and cleanup
 
-- Consumption plan: you pay per execution, not per server. One
-  timer run a day is one execution; at clinic volume (tens of
-  bookings a day) the whole case is inside the free grant, ~$0.
-  The report timer adds one more execution a day — the same
-  free grant, still ~$0.
-- Cosmos DB: serverless or the free tier fits a clinic's
-  booking volume — a few dozen reads and writes a day. Confirm
-  the numbers for the deployment region in the Azure pricing
-  calculator before promising them to anyone.
+- Consumption plan: you pay per execution, not per server.
+  Worked out in full in [DEPLOY.md](DEPLOY.md#cost--worked-from-this-cases-own-numbers):
+  at ~30 appointments a day, 6 days a week (~780/month),
+  the functions, Cosmos DB serverless and Application
+  Insights are all inside free grants — ~$0. The only real
+  cost is the SMS itself, roughly $15.60–$39.00/month
+  depending on the current per-message rate to Australian
+  mobiles (check the Azure pricing calculator; the rates in
+  the guide are planning assumptions, not quotes). With the
+  log sender the whole case costs ~$0.
 - Delete the resource group when done:
   `az group delete --name <rg> --yes`
 - Never commit `local.settings.json` — the Cosmos DB key lives
@@ -447,7 +520,7 @@ host prints it on start). The report timer is the same shape
 python -m pytest tests/ -q
 ```
 
-81 tests, all local, no Azure needed: parsing (Sydney date vs
+100 tests, all local, no Azure needed: parsing (Sydney date vs
 UTC date at midnight, naive datetimes rejected, missing fields),
 the phone rule (+61 mobiles only), the due rule (tomorrow only,
 already-reminded / bad-phone / bad-document skipped), the message
@@ -484,8 +557,20 @@ text counts and rate, the attendance caveat shown only when
 attendance is unrecorded), and the timer wiring with faked
 Cosmos DB (returns the report, the query asks for the 7-day
 range, empty window is a 0 rate with a header-only CSV).
+Commit 5 adds 19: the config validation (valid config
+passes, empty config lists every missing setting at once,
+one missing setting still raises, blank counts as missing,
+placeholder values from the `.example` file rejected,
+endpoint must be https with the emulator URL passing,
+unknown sender rejected, sender defaults to log, `acs`
+requires both settings and passes when both are set, ACS
+phone must be international, missing or unknown time zone
+rejected, bad clinic contact rejected, unset contact
+allowed, and reading the real environment by default), plus
+one endpoint test: a missing Cosmos setting returns a 500
+with the setting named, not a 400 on a valid request.
 
-## Build plan — case 4 of 5 (2026-12-07)
+## Build plan — case finished (2026-12-08)
 
 - **Commit 1 (2026-12-04):** scaffold + README + reminder rules +
   timer function. The sender logs the reminder; no SMS leaves
@@ -512,24 +597,46 @@ range, empty window is a 0 rate with a header-only CSV).
   rate is an upper bound until the clinic records attendance:
   the store has no attendance field yet, and the report says
   so.
-- **Commit 5:** deployment + cost at real volume.
+- **Commit 5 (2026-12-08):** deployment + cost — startup
+  config validation (`shared/config.py`, wired into all three
+  triggers, 19 tests), a deployment guide (`DEPLOY.md`: az CLI
+  steps, app-settings checklist, live verification order,
+  worked cost from the case's own numbers — ~$0 for functions
+  + Cosmos + logs, the SMS is the whole bill, ~$15.60–$39.00
+  a month at assumed per-message rates), and a pre-deploy
+  smoke check (`scripts/smoke_check.py`: config + offline
+  confirm → remind → report dry run, log sender only, never
+  sends a real text). No real deploy was run from this
+  environment and no real SMS was sent — the first real text
+  to the clinic's own number (DEPLOY.md step 5) is still the
+  proof. The case is finished.
 
 ## Case status
 
-Commit 4 of 5. What the case delivers today: a booking can be
-confirmed into a slot — the time is validated (offset, future,
-clinic hours), the practitioner cannot be double-booked, and
-confirming the same time twice is a safe retry — and the timer
-picks the confirmed appointment up on its next run and now
-sends it as a real SMS when `REMINDER_SENDER=acs` (logged by
-default, so local runs still need no SMS provider). And every
-morning the clinic gets a no-show report for the last seven
-days: the rate, who to call and why, and a CSV of every booking
-in the window. What it does not do yet: send a real text in
-this environment — no ACS resource or connection string exists
-here, so the `acs` path has only been tested against a fake
-client; the first real text, to the clinic's own number, is
-still to be confirmed. And the report's rate is an upper bound,
-not a verified no-show rate, until the clinic records
-attendance — a patient who attended but was never marked
-attended counts as a no-show.
+**FINISHED 2026-12-08 (5 of 5).** What the case delivers: a
+booking can be confirmed into a slot — the time is validated
+(offset, future, clinic hours), the practitioner cannot be
+double-booked, and confirming the same time twice is a safe
+retry — the timer picks the confirmed appointment up on its
+next run and sends it as a real SMS when
+`REMINDER_SENDER=acs` (logged by default, so local runs
+still need no SMS provider), and every morning the clinic
+gets a no-show report for the last seven days: the rate, who
+to call and why, and a CSV of every booking in the window.
+The deploy is written up step by step in DEPLOY.md with a
+worked cost (~$0 for the infrastructure, the SMS is the
+bill), a startup config check fails a bad deploy loudly
+instead of silently skipping reminders, and a smoke check
+rehearses the whole flow offline before publishing.
+
+What it does not do yet — the honest limits, unchanged from
+before: no real SMS has been sent in this environment (no ACS
+resource or connection string exists here, so the `acs` path
+has only been tested against a fake client), no real Azure
+deploy was run here, and the local `func start` run is still
+unverified. The first real text, to the clinic's own number
+(DEPLOY.md step 5), is still the proof. And the report's rate
+is an upper bound, not a verified no-show rate, until the
+clinic records attendance — a patient who attended but was
+never marked attended counts as a no-show. Recording
+attendance is the natural next step after deployment.

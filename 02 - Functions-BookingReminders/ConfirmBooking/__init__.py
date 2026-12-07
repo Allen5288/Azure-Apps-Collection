@@ -60,6 +60,7 @@ from datetime import datetime
 import azure.functions as func
 from azure.cosmos import CosmosClient
 
+from shared.config import validate_config
 from shared.confirm import confirm_booking, is_double_booked
 from shared.reminders import SYDNEY, parse_moment
 
@@ -88,6 +89,15 @@ def _ok(document: dict) -> func.HttpResponse:
 
 def main(req: func.HttpRequest) -> func.HttpResponse:
     """HTTP trigger: confirm a booking's appointment time."""
+    # Fail fast on a bad configuration, before parsing the
+    # request — a missing Cosmos setting is a 500 the operator
+    # can see, not a confusing 400 on a valid request.
+    try:
+        validate_config()
+    except ValueError as exc:
+        logging.error("ConfirmBooking: %s", exc)
+        return _error(f"server configuration error: {exc}", 500)
+
     try:
         body = req.get_json()
     except ValueError:

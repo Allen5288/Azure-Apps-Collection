@@ -46,6 +46,7 @@ from datetime import datetime, timedelta, timezone
 import azure.functions as func
 from azure.cosmos import CosmosClient
 
+from shared.config import validate_config
 from shared.reminders import SYDNEY, appointments_due, build_message
 from shared.sender import send_reminder
 
@@ -58,6 +59,11 @@ def _cosmos_container():
 
 def main(mytimer: func.TimerRequest) -> None:
     """Timer trigger: remind tomorrow's patients, once each."""
+    # Fail fast on a bad configuration, before any I/O — a
+    # missing setting must surface in the log on this run, not
+    # at 17:00 when the first reminder is due.
+    validate_config()
+
     if mytimer.past_due:
         logging.warning("SendReminders is running late (past_due)")
 

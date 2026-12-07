@@ -49,6 +49,7 @@ from datetime import datetime, timedelta
 import azure.functions as func
 from azure.cosmos import CosmosClient
 
+from shared.config import validate_config
 from shared.reminders import SYDNEY
 from shared.report import Report, renderReport
 
@@ -66,6 +67,11 @@ def _cosmos_container():
 
 def main(mytimer: func.TimerRequest) -> Report:
     """Timer trigger: log the no-show report for the last 7 days."""
+    # Fail fast on a bad configuration, before any I/O — the
+    # same rule as SendReminders: a missing setting must surface
+    # in the log on this run, not after a silent partial report.
+    validate_config()
+
     if mytimer.past_due:
         logging.warning("ReportNoShows is running late (past_due)")
 
