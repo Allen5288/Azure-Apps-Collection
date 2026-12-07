@@ -72,7 +72,7 @@ Upload an image to Blob Storage and a thumbnail comes back: a blob trigger fires
 
 A booking confirmation endpoint (`ConfirmBooking`) validates Sydney clinic hours (08:00–18:00) and double-booking overlaps, then a daily 17:00 Sydney timer trigger (`SendReminders`) texts every patient with an appointment tomorrow via Azure Communication Services and records `reminder_sent = true` so no appointment receives two reminders.
 
-**Status:** Active daily build (Day 3 of 5 — pure rules, confirm endpoint, and ACS SMS integration in place).
+**Status:** Finished 2026-12-08 (5 of 5) — confirm endpoint, daily 17:00 reminder timer with ACS SMS, morning no-show report, startup config validation, deployment guide with worked cost, and a pre-deploy smoke check.
 
 [📖 View Project Details](./02%20-%20Functions-BookingReminders/README.md)
 
