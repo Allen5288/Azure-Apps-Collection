@@ -76,6 +76,18 @@ A booking confirmation endpoint (`ConfirmBooking`) validates Sydney clinic hours
 
 [📖 View Project Details](./02%20-%20Functions-BookingReminders/README.md)
 
+### 03 - Functions-ClinicCheckIn
+
+**Technology Stack:** Python, Azure Functions (HTTP Trigger), Cosmos DB
+
+**Architecture:** Front-desk check-in for the same Sydney physiotherapy clinic
+
+The patient has arrived — did they turn up? The front desk calls `POST /api/CheckIn/{bookingId}` and the booking is marked attended with the check-in time and an early / on-time / late status. The check-in window opens 30 minutes before the slot and closes when the slot ends; too early or too late is a 422 with the reason, and checking in twice is a safe retry. It writes onto the same Cosmos DB document the reminders case stores — one document, one truth — and the reminders case's morning no-show report already reads the `attended` flag, so the day the clinic starts checking patients in, its no-show rate stops being an upper bound and becomes exact.
+
+**Status:** Day 1 of 5 landed 2026-12-09 — scaffold, check-in rules, the CheckIn HTTP trigger, startup config validation, and 38 local tests. Next: the day sheet, then cancellation, the waitlist, and deployment + cost.
+
+[📖 View Project Details](./03%20-%20Functions-ClinicCheckIn/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
@@ -134,7 +146,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The Blob-trigger thumbnail pipeline (01) is in progress — the next Azure case, exercising the trigger type the register API never used.
+- The clinic check-in case (03) is in progress — day 1 of 5 landed 2026-12-09: the CheckIn endpoint that records attendance, so the reminders case's no-show rate stops being an upper bound.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
