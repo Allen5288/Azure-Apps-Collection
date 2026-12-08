@@ -1,0 +1,13 @@
+{
+    "IsEncrypted": false,
+    "Values": {
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "CLINIC_CONTACT": "",
+        "COSMOS_CONTAINER": "bookings",
+        "COSMOS_DATABASE": "physio",
+        "COSMOS_ENDPOINT": "https://<account>.documents.azure.com:443/",
+        "COSMOS_KEY": "<key from the portal \u2014 never commit the real value>",
+        "FUNCTIONS_WORKER_RUNTIME": "python",
+        "WEBSITE_TIME_ZONE": "Australia/Sydney"
+    }
+}
