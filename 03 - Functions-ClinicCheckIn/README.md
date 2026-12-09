@@ -22,7 +22,10 @@ endpoint when the patient walks in, the booking is marked
 attended with the check-in time, and the morning report reads
 the `attended` flag it already looks for — so the day the
 clinic starts checking patients in, the same report becomes
-exact, with no code change in that case.
+exact, with no code change in that case. A second endpoint
+lists the whole day — who is due, who arrived, who is late —
+so the desk works from one view instead of opening every
+booking.
 
 ## Architecture
 
@@ -41,6 +44,21 @@ Azure Functions (HTTP trigger, function-level auth)
 Cosmos DB document, now carrying its attendance
   └─► the reminders case's morning report reads `attended`
       and the no-show rate stops being an upper bound
+```
+
+The day sheet reads the same documents and writes nothing:
+
+```text
+Front desk opens the day
+  │  clinic calls GET /api/DaySheet?date=2026-12-10
+  ▼
+Azure Functions (HTTP trigger, function-level auth)
+  │  1. Read the day's bookings from Cosmos DB, filtered by
+  │     appointment_date
+  │  2. Build the sheet in shared/daysheet.py: sort by time,
+  │     derive each status from attended + the clock
+  ▼
+One JSON sheet: rows + summary counts, no writes
 ```
 
 ## Why an HTTP trigger, and why this case stores nothing new
@@ -115,14 +133,20 @@ Three fields deserve a note:
 ├── shared/
 │   ├── __init__.py
 │   ├── checkin.py               # pure check-in rules (no Azure imports)
+│   ├── daysheet.py              # pure day-sheet rules (no Azure imports)
 │   └── config.py                # startup config validation (no Azure imports)
 ├── CheckIn/                     # HTTP trigger
+│   ├── __init__.py
+│   └── function.json
+├── DaySheet/                    # HTTP trigger
 │   ├── __init__.py
 │   └── function.json
 └── tests/
     ├── conftest.py
     ├── test_checkin.py          # window, status, rejections
     ├── test_checkin_function.py # endpoint wiring, with faked Cosmos DB
+    ├── test_daysheet.py         # date parsing, ordering, status, summary
+    ├── test_daysheet_function.py # endpoint wiring, with faked Cosmos DB
     └── test_config.py           # startup validation
 ```
 
@@ -226,6 +250,91 @@ transient, so it propagates and the runtime returns a 500 — the
 same rule as the other cases, where a transient failure is
 retried instead of silently swallowed.
 
+## The day sheet
+
+`DaySheet` is an HTTP trigger, `GET /api/DaySheet?date=YYYY-MM-DD`
+(function-level auth — the caller passes the function key, the
+same as CheckIn). It reads; it never writes.
+
+```bash
+curl "http://localhost:7071/api/DaySheet?date=2026-12-10&code=<function key>"
+```
+
+```json
+{
+  "date": "2026-12-10",
+  "bookings": [
+    {
+      "booking_id": "B-1",
+      "name": "Alex Chen",
+      "practitioner": "Emma Walsh",
+      "appointment_at": "2026-12-10T10:30:00+11:00",
+      "time": "10:30",
+      "status": "booked",
+      "minutes_until": 90,
+      "check_in_status": null
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "checked_in": 0,
+    "still_expected": 1,
+    "late": 0,
+    "no_show_risk": 0
+  }
+}
+```
+
+The date is strict: exactly `YYYY-MM-DD`, anything else is a
+400 naming the format — a wrongly formatted date is a caller
+error, not a day the clinic should silently misread. No
+`?date=` means today in UTC; the caller who wants the clinic's
+day passes the date explicitly, in Sydney terms. An empty day
+is a valid sheet — an empty list and zero counts, not a 404 —
+because "nobody booked today" is an answer, not an error.
+
+Each row is one appointment that day, sorted by time, with the
+booking id, patient name, practitioner, time (`time` is HH:MM
+Sydney for the desk, `appointment_at` is the full ISO moment),
+status, and `minutes_until` — the signed minutes from now to
+the slot start, positive while the patient is still due,
+negative once the slot has started (so -20 means 20 minutes
+overdue). The whole clinic is on one sheet; the practitioner
+rides along in each row, so the desk can read one
+practitioner's column off the same view.
+
+The status is the desk's question — is this patient still
+expected? — answered from the stored attendance and the clock,
+all in `shared/daysheet.py` with no Azure imports:
+
+- **`booked`** — not attended, slot has not started yet.
+- **`checked-in`** — `attended` is True. The `check_in_status`
+  the CheckIn endpoint stored (early / on-time / late) rides
+  along in the row, so the desk can see a late arrival that
+  still arrived — a patient who arrived late is checked-in,
+  not late, because they are no longer expected.
+- **`late`** — not attended, slot started within the last 15
+  minutes. The patient is late but the session is still
+  running, and the check-in window closes when the slot ends,
+  so they can still be checked in.
+- **`no-show-risk`** — not attended, slot started more than 15
+  minutes ago. At exactly 15 minutes the patient is still
+  "late" — the boundary belongs to the patient, the same as
+  the check-in window edges on day 1. This is a working label
+  for the desk's follow-up list, not a clinic policy and not
+  a record that the patient did not come: a patient who
+  arrives 20 minutes late can still be checked in while the
+  slot runs, and the label only says nobody has marked them
+  attended yet.
+
+Two kinds of booking never reach the sheet: cancelled ones —
+the slot was given away, so the patient is not expected — and
+unconfirmed ones with no `appointment_at`, which have no slot
+to put on the sheet. The summary counts what the desk asks
+first: total appointments, how many have checked in, how many
+are still expected, and how many of those are late or at
+no-show risk.
+
 ## Startup config validation
 
 Every function in this case reads its settings from the
@@ -257,7 +366,7 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 38 tests, no Azure needed
+python -m pytest tests/ -q   # 62 tests, no Azure needed
 func start
 ```
 
@@ -268,6 +377,13 @@ host prints on start:
 
 ```bash
 curl -X POST "http://localhost:7071/api/CheckIn/B-1?code=<function key>"
+```
+
+To read the day sheet locally, call the second endpoint with
+the same key:
+
+```bash
+curl "http://localhost:7071/api/DaySheet?date=2026-12-10&code=<function key>"
 ```
 
 > The local `func start` run has **not** been verified yet —
@@ -296,7 +412,7 @@ curl -X POST "http://localhost:7071/api/CheckIn/B-1?code=<function key>"
 python -m pytest tests/ -q
 ```
 
-38 tests, all local, no Azure needed: the window (opens 30
+62 tests, all local, no Azure needed: the window (opens 30
 minutes before, closes at the end, no window without a
 confirmed appointment or a usable duration), the status (early
 / on-time / late, with the 15-minute grace boundary), the
@@ -308,13 +424,23 @@ the end time, naive `now`, bad duration), the endpoint wiring
 with faked Cosmos DB (happy path writes the attendance, empty
 body works, booking id from the body, already checked in
 returns the stored document with no rewrite, 404 / 400 / 422
-for each case, missing Cosmos setting is a 500), and the config
+for each case, missing Cosmos setting is a 500), the day sheet
+(date parsing strict YYYY-MM-DD with impossible dates
+rejected, default today in UTC, rows sorted by time, only the
+requested day, cancelled and unconfirmed left off, status
+derivation with the 15-minute no-show-risk boundary,
+minutes-until positive before and negative after, summary
+counts, empty day returns an empty list with zero counts, and
+the endpoint wiring with faked Cosmos DB — happy path, default
+date, bad date is a 400, empty day, checked-in and late rows
+from the store, query filtered by appointment_date, missing
+Cosmos setting is a 500), and the config
 validation (valid passes, empty lists every missing setting,
 blank counts as missing, placeholder rejected, endpoint must
 be https, time zone must be a real IANA zone, bad clinic
 contact rejected).
 
-## Build plan — day 1 of 5 (2026-12-09)
+## Build plan — day 2 of 5 (2026-12-10)
 
 - **Commit 1 (2026-12-09):** scaffold + README + check-in
   rules + HTTP trigger. The endpoint marks a confirmed
@@ -325,10 +451,12 @@ contact rejected).
   loudly before the booking is read, not in front of a
   patient at the desk.
 - **Commit 2 (2026-12-10):** the day sheet — an HTTP endpoint
-  that lists today's appointments for one practitioner (or
-  the whole clinic) with their check-in status, so the front
-  desk sees who is due, who arrived, and who is late, in one
-  view.
+  that lists that day's appointments for the whole clinic with
+  their check-in status, sorted by time, so the front desk
+  sees who is due, who arrived, and who is late, in one view.
+  Status is booked / checked-in / late / no-show-risk, the
+  no-show-risk line is 15 minutes after the slot starts, and
+  an empty day is a valid sheet with zero counts.
 - **Commit 3 (2026-12-11):** cancellation — an endpoint that
   cancels a confirmed appointment (before the slot starts),
   frees the slot, and records the reason; a cancelled booking
@@ -346,13 +474,12 @@ contact rejected).
 
 ## Case status
 
-**Day 1 of 5 (2026-12-09).** What lands today: the scaffold,
-the check-in rules, the `CheckIn` HTTP trigger, startup config
-validation, and 37 local tests. What it does not do yet — the
-honest limits: no day sheet (commit 2), no cancellation
-(commit 3), no waitlist (commit 4), no deployment guide or
-worked cost (commit 5), no real Azure deploy was run from this
-environment, and the local `func start` run is still
-unverified. The first end-to-end run — confirm a booking, check
-it in, read the document back with `attended: true` — is still
-the proof.
+**Day 2 of 5 (2026-12-10).** What lands today: the day sheet
+— the `DaySheet` HTTP trigger and the pure rules in
+`shared/daysheet.py`, 62 local tests. What it does not do yet
+— the honest limits: no cancellation (commit 3), no waitlist
+(commit 4), no deployment guide or worked cost (commit 5), no
+real Azure deploy was run from this environment, and the local
+`func start` run is still unverified. The first end-to-end run
+— confirm a booking, check it in, read the document back with
+`attended: true` — is still the proof.
