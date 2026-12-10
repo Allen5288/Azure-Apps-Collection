@@ -1,10 +1,12 @@
 # 03 - Functions clinic check-in
 
+
 > Daily build, started 2026-12-09. The fourth Azure case, after the
 > finished AsyncUserRegisterApi mirror (00), the finished
 > BlobTrigger thumbnail pipeline (01) and the finished booking
 > reminders (02). Same stack, same clinic, new question: the
 > patient has arrived — did they turn up?
+
 
 ## What this is
 
@@ -25,7 +27,12 @@ clinic starts checking patients in, the same report becomes
 exact, with no code change in that case. A second endpoint
 lists the whole day — who is due, who arrived, who is late —
 so the desk works from one view instead of opening every
-booking.
+booking. A third endpoint cancels a confirmed appointment
+before the slot starts, records the reason, and frees the
+slot — so the day sheet stops expecting a patient who is not
+coming, and the slot is there to offer to the waitlist on
+day 4.
+
 
 ## Architecture
 
@@ -60,6 +67,30 @@ Azure Functions (HTTP trigger, function-level auth)
   ▼
 One JSON sheet: rows + summary counts, no writes
 ```
+
+Cancellation writes onto the same document, and nothing else:
+
+```text
+Patient rings to cancel
+  │  clinic calls POST /api/CancelCheckIn/{bookingId}
+  │  with an optional {"reason": "..."}
+  ▼
+Azure Functions (HTTP trigger, function-level auth)
+  │  1. Read the booking from Cosmos DB (bookings container,
+  │     the same container the reminders case uses)
+  │  2. Check the rules in shared/cancel.py:
+  │     not already cancelled? not already checked in?
+  │     confirmed appointment? now before the slot starts?
+  │  3. Write status + cancelled_at + cancellation_reason
+  ▼
+Cosmos DB document, now carrying its cancellation
+  ├─► the day sheet leaves it off (it already filters on
+  │    `status` == "cancelled"), so the desk stops expecting
+  │    a patient who is not coming
+  └─► the check-in endpoint refuses it (422, a rule in place
+      since day 1), so the slot cannot be resurrected
+```
+
 
 ## Why an HTTP trigger, and why this case stores nothing new
 
@@ -120,10 +151,19 @@ Three fields deserve a note:
   30-minute slot has nearly no session left — the status is
   the record of that, not just a feeling at the desk.
 
+Cancellation writes three more fields onto the same document
+(`status`, `cancelled_at`, `cancellation_reason` — see
+Cancellation below). The appointment itself is kept:
+`appointment_at` stays, so the record shows *what* was
+cancelled. A cancelled booking is still a booking — it is just
+not one the desk expects any more.
+
+
 ## Project structure
 
 ```text
 03 - Functions-ClinicCheckIn/
+
 ├── README.md                    # this file
 ├── host.json                    # Functions v4 host config + extension bundle
 ├── requirements.txt             # runtime deps, pinned (see below)
@@ -134,11 +174,15 @@ Three fields deserve a note:
 │   ├── __init__.py
 │   ├── checkin.py               # pure check-in rules (no Azure imports)
 │   ├── daysheet.py              # pure day-sheet rules (no Azure imports)
+│   ├── cancel.py                # pure cancellation rules (no Azure imports)
 │   └── config.py                # startup config validation (no Azure imports)
 ├── CheckIn/                     # HTTP trigger
 │   ├── __init__.py
 │   └── function.json
 ├── DaySheet/                    # HTTP trigger
+│   ├── __init__.py
+│   └── function.json
+├── CancelCheckIn/               # HTTP trigger
 │   ├── __init__.py
 │   └── function.json
 └── tests/
@@ -147,8 +191,11 @@ Three fields deserve a note:
     ├── test_checkin_function.py # endpoint wiring, with faked Cosmos DB
     ├── test_daysheet.py         # date parsing, ordering, status, summary
     ├── test_daysheet_function.py # endpoint wiring, with faked Cosmos DB
+    ├── test_cancel.py           # reason parsing, rules, rejections
+    ├── test_cancel_function.py  # endpoint wiring, with faked Cosmos DB
     └── test_config.py           # startup validation
 ```
+
 
 ## Stack — same as the finished cases
 
@@ -163,6 +210,7 @@ Three fields deserve a note:
 Versions verified on PyPI 4 Dec 2026 by the finished
 booking-reminders case and pinned exactly — a rebuild next
 month should not silently change the runtime.
+
 
 ## The check-in window
 
@@ -250,6 +298,7 @@ transient, so it propagates and the runtime returns a 500 — the
 same rule as the other cases, where a transient failure is
 retried instead of silently swallowed.
 
+
 ## The day sheet
 
 `DaySheet` is an HTTP trigger, `GET /api/DaySheet?date=YYYY-MM-DD`
@@ -335,6 +384,124 @@ first: total appointments, how many have checked in, how many
 are still expected, and how many of those are late or at
 no-show risk.
 
+## Cancellation
+
+`CancelCheckIn` is an HTTP trigger,
+`POST /api/CancelCheckIn/{bookingId}` (function-level auth —
+the caller passes the function key, the same as CheckIn). The
+body is optional: a cancellation carries no payload beyond an
+optional reason, so an empty body is a valid request, and the
+booking id can also come from `booking_id` in the JSON body
+when the route has no id.
+
+```bash
+curl -X POST "http://localhost:7071/api/CancelCheckIn/B-1?code=<function key>" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "patient unwell"}'
+```
+
+```bash
+# No reason given — also valid.
+curl -X POST "http://localhost:7071/api/CancelCheckIn/B-1?code=<function key>"
+```
+
+```json
+{
+  "id": "B-1",
+  "booking_id": "B-1",
+  "name": "Alex Chen",
+  "phone": "+61412345678",
+  "condition_id": "PH-001",
+  "condition": "Lower back pain",
+  "practitioner": "Emma Walsh",
+  "session_type": "initial",
+  "duration_min": 60,
+  "price_aud": 120,
+  "appointment_at": "2026-12-11T10:30:00+11:00",
+  "appointment_date": "2026-12-11",
+  "reminder_sent": true,
+  "reminded_at": "2026-12-10T17:00:00+11:00",
+  "attended": false,
+  "checked_in_at": "",
+  "status": "cancelled",
+  "cancelled_at": "2026-12-11T08:00:00+11:00",
+  "cancellation_reason": "patient unwell"
+}
+```
+
+Three rules decide whether a booking can be cancelled, all in
+`shared/cancel.py` with no Azure imports, so they are testable
+without Cosmos DB:
+
+1. **The booking must not already be checked in** (422). A
+   patient who has arrived has had their session — cancelling
+   would rewrite history, and the morning report would lose an
+   attendance it already counted.
+2. **The booking must have a confirmed appointment** (422). An
+   unconfirmed booking is a request, not an appointment — there
+   is no slot to free, and nothing to cancel. The clinic
+   declines the request instead.
+3. **Now must be before the slot starts** (422). Once the slot
+   has started the patient is late or a no-show, not a
+   cancellation — the clinic re-books them instead of
+   pretending the appointment was cancelled in time. At exactly
+   the slot start the session has begun, so that is too late:
+   "before the slot starts" is read literally, and the error
+   names the start time so the desk can say when the window
+   closed.
+
+A fourth rule is checked by the endpoint: **already cancelled
+is a 200 with the stored document**, not an error. A retry after
+a lost response changes nothing — the original cancellation
+time and reason stand, and cancelling twice does not create a
+second cancellation record.
+
+The reason is validated separately (`shared/cancel.py`,
+`parse_reason`) because it is a request problem, not a booking
+problem: a reason that is not a string, or is longer than 500
+characters, is a 400, while a booking that cannot be cancelled
+is a 422. A blank reason is no reason, not an error — it is
+stored as `null`, and the reason is trimmed, so
+`"  unwell  "` is stored as `"unwell"`.
+
+What the cancellation writes, and what it does not:
+
+- It writes `status` `"cancelled"`, `cancelled_at` (the moment
+  of cancellation, ISO 8601 with offset), and
+  `cancellation_reason` (the trimmed reason, or `null`). The
+  `status` value is the one the check-in rules and the day
+  sheet already look for, so no code change was needed there —
+  the slot is freed on the day sheet the moment the booking is
+  cancelled, and a cancelled booking cannot be checked in.
+- It keeps `appointment_at`, so the record shows *what* was
+  cancelled. The waitlist on day 4 offers the freed slot on,
+  and it needs to know which slot freed up.
+- It sends no SMS to the patient: this case sends no SMS at
+  all, and a cancellation text is a new sender, not a
+  cancellation. The patient is told on the phone, at the time
+  they ring.
+
+Two follow-ups live in the reminders case (02), not this one,
+and the plan's "a cancelled booking cannot be reminded about"
+is not fully true until they land:
+
+- `SendReminders` still texts a cancelled booking whose
+  `reminder_sent` is false — `shared/reminders.py`
+  `appointments_due` has no `status` filter. Cancel before the
+  17:00 reminder run, or the patient gets a reminder for an
+  appointment that no longer exists.
+- `ConfirmBooking`'s double-booking check still sees the
+  cancelled document's `appointment_at` —
+  `shared/confirm.py` `is_double_booked` skips only unparseable
+  records — so the freed slot cannot be re-booked for the same
+  practitioner until that filter lands either.
+
+Both are one-line filters in case 02 (`status` !=
+`"cancelled"`), and both belong to that case: this case writes
+the marker, the reminders case has to honour it. The day sheet
+and the check-in endpoint in this case already do.
+
+
 ## Startup config validation
 
 Every function in this case reads its settings from the
@@ -349,6 +516,7 @@ with the list. This case sends no SMS, so there is no
 `REMINDER_SENDER` / ACS pair to check — the reminders case has
 those, this one does not. Pure Python, no Azure imports — the
 tests pass it a dict.
+
 
 ## Local run
 
@@ -366,7 +534,7 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 62 tests, no Azure needed
+python -m pytest tests/ -q   # 92 tests, no Azure needed
 func start
 ```
 
@@ -386,6 +554,15 @@ the same key:
 curl "http://localhost:7071/api/DaySheet?date=2026-12-10&code=<function key>"
 ```
 
+To cancel a booking locally, call the third endpoint — before
+the slot starts, with an optional reason:
+
+```bash
+curl -X POST "http://localhost:7071/api/CancelCheckIn/B-1?code=<function key>" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "patient unwell"}'
+```
+
 > The local `func start` run has **not** been verified yet —
 > the tests below were run locally, but no function host was
 > started in this environment, and no real Azure deploy was
@@ -393,18 +570,20 @@ curl "http://localhost:7071/api/DaySheet?date=2026-12-10&code=<function key>"
 > it in and read the document back with `attended: true`) is
 > the thing to confirm before calling the case done.
 
+
 ## Cost and cleanup
 
 - Consumption plan: you pay per execution, not per server.
-  One check-in is one HTTP execution plus one Cosmos read and
-  one write, inside the Consumption free grants and the
-  serverless Cosmos free tier at clinic volume — ~$0, the same
-  as the reminders case's own numbers. The worked cost lands
-  with the deployment guide on day 5.
+  One check-in or cancellation is one HTTP execution plus one
+  Cosmos read and one write, inside the Consumption free grants
+  and the serverless Cosmos free tier at clinic volume — ~$0,
+  the same as the reminders case's own numbers. The worked cost
+  lands with the deployment guide on day 5.
 - Delete the resource group when done:
   `az group delete --name <rg> --yes`
 - Never commit `local.settings.json` — the Cosmos DB key lives
   there. Use the `.example` file as the template.
+
 
 ## Tests
 
@@ -412,7 +591,7 @@ curl "http://localhost:7071/api/DaySheet?date=2026-12-10&code=<function key>"
 python -m pytest tests/ -q
 ```
 
-62 tests, all local, no Azure needed: the window (opens 30
+92 tests, all local, no Azure needed: the window (opens 30
 minutes before, closes at the end, no window without a
 confirmed appointment or a usable duration), the status (early
 / on-time / late, with the 15-minute grace boundary), the
@@ -434,13 +613,25 @@ counts, empty day returns an empty list with zero counts, and
 the endpoint wiring with faked Cosmos DB — happy path, default
 date, bad date is a 400, empty day, checked-in and late rows
 from the store, query filtered by appointment_date, missing
-Cosmos setting is a 500), and the config
-validation (valid passes, empty lists every missing setting,
-blank counts as missing, placeholder rejected, endpoint must
-be https, time zone must be a real IANA zone, bad clinic
-contact rejected).
+Cosmos setting is a 500), the cancellation (reason parsing —
+trimmed, blank is no reason, non-string and over 500
+characters rejected; the rules — writes status, time and
+reason, no reason stores null, one minute before the slot is
+allowed, already cancelled and already checked in rejected,
+unconfirmed and unparseable rejected, at the slot start and
+after it is too late naming the start time, naive `now`; and
+the endpoint wiring with faked Cosmos DB — happy path writes
+the cancellation and keeps the appointment, empty body works,
+reason from the body is stored trimmed, booking id from the
+body, already cancelled returns the stored document with no
+rewrite, 404 / 400 / 422 for each case, missing Cosmos setting
+is a 500), and the config validation (valid passes, empty lists
+every missing setting, blank counts as missing, placeholder
+rejected, endpoint must be https, time zone must be a real
+IANA zone, bad clinic contact rejected).
 
-## Build plan — day 2 of 5 (2026-12-10)
+
+## Build plan — day 3 of 5 (2026-12-11)
 
 - **Commit 1 (2026-12-09):** scaffold + README + check-in
   rules + HTTP trigger. The endpoint marks a confirmed
@@ -460,7 +651,13 @@ contact rejected).
 - **Commit 3 (2026-12-11):** cancellation — an endpoint that
   cancels a confirmed appointment (before the slot starts),
   frees the slot, and records the reason; a cancelled booking
-  cannot be checked in or reminded about.
+  cannot be checked in or reminded about. The reason is
+  optional, trimmed, and capped at 500 characters; cancelling
+  twice returns the stored document. The slot is freed on the
+  day sheet immediately; the reminders case still needs its
+  two one-line `status` filters before the freed slot can be
+  re-booked and before a cancelled booking stops being texted
+  (see Cancellation).
 - **Commit 4 (2026-12-12):** the waitlist — join a waitlist
   for a practitioner and day, and when a cancellation frees
   a slot the first waitlisted patient is offered it (logged,
@@ -472,14 +669,19 @@ contact rejected).
   (config + offline confirm → check-in → day sheet dry run,
   never touching Azure).
 
+
 ## Case status
 
-**Day 2 of 5 (2026-12-10).** What lands today: the day sheet
-— the `DaySheet` HTTP trigger and the pure rules in
-`shared/daysheet.py`, 62 local tests. What it does not do yet
-— the honest limits: no cancellation (commit 3), no waitlist
-(commit 4), no deployment guide or worked cost (commit 5), no
-real Azure deploy was run from this environment, and the local
-`func start` run is still unverified. The first end-to-end run
+**Day 3 of 5 (2026-12-11).** What lands today: cancellation
+— the `CancelCheckIn` HTTP trigger and the pure rules in
+`shared/cancel.py`, 92 local tests. What it does not do yet
+— the honest limits: no waitlist (commit 4), no deployment
+guide or worked cost (commit 5), no real Azure deploy was run
+from this environment, and the local `func start` run is still
+unverified. Two follow-ups live in the reminders case (02):
+its timer still texts a cancelled booking, and its
+double-booking check still sees a cancelled slot — both need
+a one-line `status` filter there before the cancellation is
+fully honoured outside this case. The first end-to-end run
 — confirm a booking, check it in, read the document back with
 `attended: true` — is still the proof.
