@@ -89,6 +89,26 @@ Cosmos DB document, now carrying its cancellation
   │    a patient who is not coming
   └─► the check-in endpoint refuses it (422, a rule in place
       since day 1), so the slot cannot be resurrected
+
+The freed slot is offered to the waitlist:
+
+```text
+Patient rings to cancel (day 3)
+  │  CancelCheckIn marks the booking cancelled
+  ▼  and offers the freed slot to the first patient in line
+Cosmos DB waitlist entry, now "offered" with a 2-hour expiry
+  │  the desk rings the patient; the patient says yes
+  ▼
+Patient claims the slot
+  │  clinic calls POST /api/ClaimWaitlist/{waitlistId}
+  ▼
+Azure Functions (HTTP trigger, function-level auth)
+  │  1. Read the waitlist entry + the freed booking
+  │  2. Check the rules in shared/waitlist.py:
+  │     a live offer? not expired? slot still cancelled?
+  │  3. Write the entry "claimed" and re-book the slot
+  ▼
+Cosmos DB: the freed booking carries the new patient's name
 ```
 
 
@@ -175,6 +195,7 @@ not one the desk expects any more.
 │   ├── checkin.py               # pure check-in rules (no Azure imports)
 │   ├── daysheet.py              # pure day-sheet rules (no Azure imports)
 │   ├── cancel.py                # pure cancellation rules (no Azure imports)
+│   ├── waitlist.py              # pure waitlist rules (no Azure imports)
 │   └── config.py                # startup config validation (no Azure imports)
 ├── CheckIn/                     # HTTP trigger
 │   ├── __init__.py
@@ -185,6 +206,15 @@ not one the desk expects any more.
 ├── CancelCheckIn/               # HTTP trigger
 │   ├── __init__.py
 │   └── function.json
+├── JoinWaitlist/                # HTTP trigger
+│   ├── __init__.py
+│   └── function.json
+├── Waitlist/                    # HTTP trigger
+│   ├── __init__.py
+│   └── function.json
+├── ClaimWaitlist/               # HTTP trigger
+│   ├── __init__.py
+│   └── function.json
 └── tests/
     ├── conftest.py
     ├── test_checkin.py          # window, status, rejections
@@ -193,6 +223,8 @@ not one the desk expects any more.
     ├── test_daysheet_function.py # endpoint wiring, with faked Cosmos DB
     ├── test_cancel.py           # reason parsing, rules, rejections
     ├── test_cancel_function.py  # endpoint wiring, with faked Cosmos DB
+    ├── test_waitlist.py         # join validation, queue, offer, claim
+    ├── test_waitlist_function.py # endpoint wiring + offer on cancel, faked Cosmos DB
     └── test_config.py           # startup validation
 ```
 
@@ -502,6 +534,136 @@ the marker, the reminders case has to honour it. The day sheet
 and the check-in endpoint in this case already do.
 
 
+## The waitlist
+
+Three endpoints, all HTTP triggers with function-level auth —
+the caller passes the function key, the same as CheckIn.
+
+**Join** — `POST /api/JoinWaitlist` with a JSON body:
+
+```bash
+curl -X POST "http://localhost:7071/api/JoinWaitlist?code=<function key>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Sam Lee", "phone": "+61412345678", "practitioner": "Emma Walsh", "date": "2026-12-13", "session_type": "initial"}'
+```
+
+```json
+{
+  "id": "W-abcdef01",
+  "kind": "waitlist",
+  "name": "Sam Lee",
+  "phone": "+61412345678",
+  "practitioner": "Emma Walsh",
+  "appointment_date": "2026-12-13",
+  "session_type": "initial",
+  "waitlisted_at": "2026-12-12T09:00:00+11:00",
+  "status": "waiting",
+  "offered_booking_id": null,
+  "offered_at": null,
+  "offer_expires_at": null,
+  "claimed_at": null,
+  "position": 1
+}
+```
+
+The body is required — a join with no name, phone,
+practitioner or date is not a join, so a missing or malformed
+body is a 400. The phone must be an Australian mobile
+(`+614xxxxxxxx`, the same rule as the clinic contact), the date
+must be `YYYY-MM-DD` and not in the past, and the session type
+is optional. Joining twice is a 200 with the stored entry and
+its position, not a second place in line — a retry after a lost
+response does not move the patient back. A new join is a 201
+with the entry and its position: position 1 is the next patient
+to be offered a slot.
+
+**List** — `GET /api/Waitlist?practitioner=Emma+Walsh&date=2026-12-13`
+(function-level auth, the same as JoinWaitlist). It reads; it
+never writes. The practitioner is required (400 without it);
+the date defaults to today, the same rule as the day sheet. An
+empty line is a valid list — an empty list and zero counts, not
+a 404 — because "nobody is waiting" is an answer, not an error.
+
+```json
+{
+  "practitioner": "Emma Walsh",
+  "date": "2026-12-13",
+  "entries": [
+    {
+      "waitlist_id": "W-abcdef01",
+      "position": 1,
+      "name": "Sam Lee",
+      "phone": "+61412345678",
+      "session_type": "initial",
+      "waitlisted_at": "2026-12-12T09:00:00+11:00",
+      "status": "offered",
+      "offered_booking_id": "B-1",
+      "offer_expires_at": "2026-12-12T11:00:00+11:00"
+    }
+  ],
+  "summary": {"total": 1, "waiting": 0, "offered": 1, "expired": 0}
+}
+```
+
+**Claim** — `POST /api/ClaimWaitlist/{waitlistId}` (the id can
+also come from `waitlist_id` in the JSON body, and the body is
+optional — a claim carries no payload). The entry must hold a
+live offer, the offer must not have expired, and the freed
+booking must still exist and still be cancelled — otherwise a
+422 naming the reason. The claim writes the entry `"claimed"`
+with `claimed_at` and re-books the freed booking to the
+waitlisted patient: their name and phone, attendance reset, and
+the cancellation fields removed. The slot's own details stay —
+the session type, duration and price are the slot's, not the
+patient's: the patient takes the slot that freed up, as it is.
+Claiming twice is a 200 with the stored entry and the booking,
+not a second booking.
+
+```bash
+curl -X POST "http://localhost:7071/api/ClaimWaitlist/W-abcdef01?code=<function key>"
+```
+
+The offer itself is made by the cancellation, not by a fourth
+endpoint: when `CancelCheckIn` marks a booking cancelled, it
+offers the freed slot to the first patient in line for the same
+practitioner on the same day — the entry becomes `"offered"`
+with the booking id and an expiry two hours from the offer, and
+the offer is logged. The offer is a clinic policy, stated in
+`shared/waitlist.py` (`OFFER_WINDOW_MIN = 120`) so it can be
+argued with: two hours is long enough for the desk to ring the
+patient and for the patient to ring back, and short enough that
+a slot freed in the morning is not still held at lunchtime while
+the next patient in line waits.
+
+Three things the waitlist does not do, stated plainly:
+
+- **It does not text the patient.** The offer is logged, not
+  texted — this case sends no SMS at all, and an offer text is
+  a new sender, not a waitlist. The desk rings the patient.
+- **It does not check the session length fits the freed slot.**
+  A patient waiting for a 60-minute initial cannot use a
+  30-minute follow-up slot, and the desk checks that when they
+  ring. The entry records the session type so the desk can see
+  it. The queue is first-come, first-served for the practitioner
+  and day — the README's plan, not a matching engine.
+- **Nothing sweeps expired offers.** An offer past its expiry
+  reads `"expired"` on the list and is refused at claim time,
+  derived from the stored `offer_expires_at` and the clock —
+  there is no timer in this case, and a background job rewriting
+  entries would be a second writer racing the desk. The next
+  cancellation offers the slot to the next patient in line.
+
+The waitlist lives in the same `bookings` container as the rest
+of this case, as a document with `kind` `"waitlist"` — it has no
+`appointment_at`, so the day sheet already leaves it off, and
+the check-in and cancellation rules never see it. The offer step
+in `CancelCheckIn` runs after the cancellation is already
+written, and it is best-effort: if it fails, the cancellation
+stands and the failure is logged, not returned as an error on a
+cancellation that already happened — the desk can see the freed
+slot on the day sheet and offer it by hand.
+
+
 ## Startup config validation
 
 Every function in this case reads its settings from the
@@ -534,7 +696,7 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 92 tests, no Azure needed
+python -m pytest tests/ -q   # 167 tests, no Azure needed
 func start
 ```
 
@@ -561,6 +723,18 @@ the slot starts, with an optional reason:
 curl -X POST "http://localhost:7071/api/CancelCheckIn/B-1?code=<function key>" \
   -H "Content-Type: application/json" \
   -d '{"reason": "patient unwell"}'
+```
+
+To join the waitlist locally, call the fourth endpoint — the
+cancellation above offers the freed slot to the first patient
+in line, and the claim endpoint re-books it to them:
+
+```bash
+curl -X POST "http://localhost:7071/api/JoinWaitlist?code=<function key>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Sam Lee", "phone": "+61412345678", "practitioner": "Emma Walsh", "date": "2026-12-13"}'
+curl "http://localhost:7071/api/Waitlist?practitioner=Emma+Walsh&date=2026-12-13&code=<function key>"
+curl -X POST "http://localhost:7071/api/ClaimWaitlist/W-abcdef01?code=<function key>"
 ```
 
 > The local `func start` run has **not** been verified yet —
@@ -591,7 +765,7 @@ curl -X POST "http://localhost:7071/api/CancelCheckIn/B-1?code=<function key>" \
 python -m pytest tests/ -q
 ```
 
-92 tests, all local, no Azure needed: the window (opens 30
+167 tests, all local, no Azure needed: the window (opens 30
 minutes before, closes at the end, no window without a
 confirmed appointment or a usable duration), the status (early
 / on-time / late, with the 15-minute grace boundary), the
@@ -625,13 +799,36 @@ the cancellation and keeps the appointment, empty body works,
 reason from the body is stored trimmed, booking id from the
 body, already cancelled returns the stored document with no
 rewrite, 404 / 400 / 422 for each case, missing Cosmos setting
-is a 500), and the config validation (valid passes, empty lists
+is a 500), the waitlist (join validation — trimmed name,
+Australian mobile, practitioner, YYYY-MM-DD date not in the
+past, optional session type, naive `now`; the queue — ordered
+by join time then id, filters other practitioners and days,
+offered entries stay in line, claimed entries and bookings do
+not; the offer — a two-hour window, expiry derived not
+written, at exactly the expiry the offer still stands,
+first-waiting selection skipping offered and claimed entries;
+the claim — re-books the freed slot to the waitlisted patient
+and keeps the slot's own details, never offered, expired
+naming the expiry time, already claimed, missing or re-booked
+booking; and the list view — rows in line order with
+positions, summary counts, expired offers shown as expired,
+claimed entries left off; and the endpoint wiring with faked
+Cosmos DB — join creates at position 1, a second patient is
+position 2, joining twice returns the stored entry with no
+new write, 400 / 500 for each case; list happy path, empty
+day, bad date, expired offer, missing setting; claim happy
+path writes both documents, claiming twice returns the stored
+entry with no rewrite, 404 / 400 / 422 for each case; and the
+offer on cancellation — a freed slot is offered to the first
+in line, nobody waiting writes only the cancellation, another
+practitioner's line and another day's line are not offered),
+and the config validation (valid passes, empty lists
 every missing setting, blank counts as missing, placeholder
 rejected, endpoint must be https, time zone must be a real
 IANA zone, bad clinic contact rejected).
 
 
-## Build plan — day 3 of 5 (2026-12-11)
+## Build plan — day 4 of 5 (2026-12-12)
 
 - **Commit 1 (2026-12-09):** scaffold + README + check-in
   rules + HTTP trigger. The endpoint marks a confirmed
@@ -659,9 +856,14 @@ IANA zone, bad clinic contact rejected).
   re-booked and before a cancelled booking stops being texted
   (see Cancellation).
 - **Commit 4 (2026-12-12):** the waitlist — join a waitlist
-  for a practitioner and day, and when a cancellation frees
-  a slot the first waitlisted patient is offered it (logged,
-  not texted — the offer is a new sender, not a waitlist).
+  for a practitioner and day, list the line with positions, and
+  when a cancellation frees a slot the first waitlisted patient
+  is offered it (logged, not texted — the offer is a new sender,
+  not a waitlist). The offer lasts two hours; claiming it
+  re-books the freed slot to the patient. Joining twice returns
+  the stored entry, claiming twice returns the stored claim.
+  The offer does not check the session length fits the freed
+  slot — the desk checks that when they ring.
 - **Commit 5 (2026-12-13):** deployment + cost — the deploy
   guide for this function app (same resource group and Cosmos
   DB as the reminders case, one app or two), worked cost from
@@ -672,16 +874,18 @@ IANA zone, bad clinic contact rejected).
 
 ## Case status
 
-**Day 3 of 5 (2026-12-11).** What lands today: cancellation
-— the `CancelCheckIn` HTTP trigger and the pure rules in
-`shared/cancel.py`, 92 local tests. What it does not do yet
-— the honest limits: no waitlist (commit 4), no deployment
-guide or worked cost (commit 5), no real Azure deploy was run
-from this environment, and the local `func start` run is still
-unverified. Two follow-ups live in the reminders case (02):
-its timer still texts a cancelled booking, and its
-double-booking check still sees a cancelled slot — both need
-a one-line `status` filter there before the cancellation is
-fully honoured outside this case. The first end-to-end run
-— confirm a booking, check it in, read the document back with
-`attended: true` — is still the proof.
+**Day 4 of 5 (2026-12-12).** What lands today: the waitlist
+— the `JoinWaitlist`, `Waitlist` and `ClaimWaitlist` HTTP
+triggers and the pure rules in `shared/waitlist.py`, 167 local
+tests (75 new). A cancellation now offers the freed slot to
+the first patient in line for that practitioner and day, and a
+claim re-books the slot to them. What it does not do yet — the
+honest limits: no deployment guide or worked cost (commit 5),
+no real Azure deploy was run from this environment, and the
+local `func start` run is still unverified. Two follow-ups live
+in the reminders case (02): its timer still texts a cancelled
+booking, and its double-booking check still sees a cancelled
+slot — both need a one-line `status` filter there before the
+cancellation is fully honoured outside this case. The first
+end-to-end run — confirm a booking, check it in, read the
+document back with `attended: true` — is still the proof.
