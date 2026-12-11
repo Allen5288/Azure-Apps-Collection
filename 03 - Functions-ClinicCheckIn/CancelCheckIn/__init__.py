@@ -39,6 +39,15 @@ Flow, one call:
    ``cancellation_reason``) and the document is returned with
    200. The appointment itself (``appointment_at``) is kept, so
    the record shows what was cancelled.
+7. The freed slot is offered to the waitlist (day 4): the first
+   patient in line for the same practitioner on the same day is
+   marked ``"offered"`` with the booking id and a two-hour
+   expiry, and the offer is logged — not texted, this case sends
+   no SMS at all. Nobody waiting means nothing happens, and the
+   cancellation still succeeds. The offer is best-effort: it runs
+   after the cancellation is already written, so if it fails the
+   cancellation stands and the failure is logged, not returned
+   as an error on a cancellation that already happened.
 
 Status taxonomy, kept consistent with the reminders case and the
 CheckIn endpoint: 400 = the request itself is malformed (bad
@@ -71,6 +80,7 @@ from azure.cosmos import CosmosClient
 from shared.cancel import cancel_booking, parse_reason
 from shared.checkin import SYDNEY
 from shared.config import validate_config
+from shared.waitlist import offer_fields, select_offer
 
 
 def _cosmos_container():
@@ -92,6 +102,57 @@ def _ok(document: dict) -> func.HttpResponse:
         json.dumps(document),
         status_code=200,
         mimetype="application/json",
+    )
+
+
+def _offer_freed_slot(container, booking: dict, now: datetime) -> None:
+    """Offer the freed slot to the first patient in line, if any.
+
+    Reads the waitlist entries for the cancelled booking's
+    practitioner and day and offers the slot to the first one
+    still waiting (``shared.waitlist.select_offer``). The offer
+    is written onto the waitlist entry and logged — not texted,
+    this case sends no SMS at all. Nobody waiting means nothing
+    happens. The entries are filtered again in Python, so a
+    document that is not a waitlist entry — the booking itself,
+    for instance — is never offered a slot.
+    """
+    entries = list(
+        container.query_items(
+            query=(
+                "SELECT * FROM c WHERE c.kind = @kind "
+                "AND c.practitioner = @practitioner "
+                "AND c.appointment_date = @date"
+            ),
+            parameters=[
+                {"name": "@kind", "value": "waitlist"},
+                {
+                    "name": "@practitioner",
+                    "value": booking.get("practitioner"),
+                },
+                {
+                    "name": "@date",
+                    "value": booking.get("appointment_date"),
+                },
+            ],
+            enable_cross_partition_query=True,
+        )
+    )
+
+    first = select_offer(booking, entries)
+    if first is None:
+        return
+
+    first.update(offer_fields(booking["id"], now))
+    container.replace_item(item=first["id"], body=first)
+
+    logging.info(
+        "CancelCheckIn: freed slot %s offered to %s (%s), "
+        "expires %s",
+        booking["id"],
+        first.get("name", ""),
+        first.get("phone", ""),
+        first["offer_expires_at"],
     )
 
 
@@ -179,5 +240,19 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         cancelled["cancelled_at"],
         cancelled["cancellation_reason"] or "none given",
     )
+
+    # The cancellation is written; the offer is best-effort after
+    # it. If offering fails, the cancellation still stands — the
+    # desk can see the freed slot on the day sheet and offer it
+    # by hand — so the failure is logged, not returned as an
+    # error on a cancellation that already happened.
+    try:
+        _offer_freed_slot(container, document, datetime.now(SYDNEY))
+    except Exception:  # noqa: BLE001 — the cancellation must stand
+        logging.exception(
+            "CancelCheckIn: %s cancelled, but offering the freed "
+            "slot to the waitlist failed",
+            booking_id,
+        )
 
     return _ok(document)
