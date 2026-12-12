@@ -84,7 +84,7 @@ A booking confirmation endpoint (`ConfirmBooking`) validates Sydney clinic hours
 
 The patient has arrived — did they turn up? The front desk calls `POST /api/CheckIn/{bookingId}` and the booking is marked attended with the check-in time and an early / on-time / late status. The check-in window opens 30 minutes before the slot and closes when the slot ends; too early or too late is a 422 with the reason, and checking in twice is a safe retry. It writes onto the same Cosmos DB document the reminders case stores — one document, one truth — and the reminders case's morning no-show report already reads the `attended` flag, so the day the clinic starts checking patients in, its no-show rate stops being an upper bound and becomes exact.
 
-**Status:** Day 1 of 5 landed 2026-12-09 — scaffold, check-in rules, the CheckIn HTTP trigger, startup config validation, and 38 local tests. Next: the day sheet, then cancellation, the waitlist, and deployment + cost.
+**Status:** Finished 2026-12-13 (5 of 5) — check-in with its 30-minute window, the day sheet, cancellation that frees the slot, a waitlist that is offered the freed slot and can claim it, startup config validation, a deployment guide with worked cost (~$0.01/month — no SMS bill), and a pre-deploy smoke check. 173 local tests; no real Azure deploy run yet.
 
 [📖 View Project Details](./03%20-%20Functions-ClinicCheckIn/README.md)
 
@@ -146,7 +146,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The clinic check-in case (03) is in progress — day 1 of 5 landed 2026-12-09: the CheckIn endpoint that records attendance, so the reminders case's no-show rate stops being an upper bound.
+- The clinic check-in case (03) finished 2026-12-13 — attendance is recorded on the reminders case's own documents, so its no-show rate stops being an upper bound the day the desk starts checking patients in. Suggested next case: a queue-triggered patient intake (HTTP form → Storage Queue → triage function, with poison-queue handling), a trigger type this collection has not used yet.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
