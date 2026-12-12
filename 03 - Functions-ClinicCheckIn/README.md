@@ -185,6 +185,7 @@ not one the desk expects any more.
 03 - Functions-ClinicCheckIn/
 
 ├── README.md                    # this file
+├── DEPLOY.md                    # deployment guide + worked cost (day 5)
 ├── host.json                    # Functions v4 host config + extension bundle
 ├── requirements.txt             # runtime deps, pinned (see below)
 ├── requirements-dev.txt         # pytest, for the tests only
@@ -215,6 +216,8 @@ not one the desk expects any more.
 ├── ClaimWaitlist/               # HTTP trigger
 │   ├── __init__.py
 │   └── function.json
+├── scripts/
+│   └── smoke_check.py           # pre-deploy check: config + offline dry run
 └── tests/
     ├── conftest.py
     ├── test_checkin.py          # window, status, rejections
@@ -225,7 +228,8 @@ not one the desk expects any more.
     ├── test_cancel_function.py  # endpoint wiring, with faked Cosmos DB
     ├── test_waitlist.py         # join validation, queue, offer, claim
     ├── test_waitlist_function.py # endpoint wiring + offer on cancel, faked Cosmos DB
-    └── test_config.py           # startup validation
+    ├── test_config.py           # startup validation
+    └── test_smoke_check.py      # the pre-deploy smoke check itself
 ```
 
 
@@ -696,7 +700,8 @@ cp local.settings.json.example local.settings.json
 
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ -q   # 167 tests, no Azure needed
+python -m pytest tests/ -q   # 173 tests, no Azure needed
+python scripts/smoke_check.py  # config + offline dry run, never touches Azure
 func start
 ```
 
@@ -742,21 +747,29 @@ curl -X POST "http://localhost:7071/api/ClaimWaitlist/W-abcdef01?code=<function 
 > started in this environment, and no real Azure deploy was
 > run. The first end-to-end run (confirm a booking, then check
 > it in and read the document back with `attended: true`) is
-> the thing to confirm before calling the case done.
+> the thing to confirm before calling the deployment proven — see
+> [DEPLOY.md](DEPLOY.md) Step 5.
 
 
 ## Cost and cleanup
 
-- Consumption plan: you pay per execution, not per server.
-  One check-in or cancellation is one HTTP execution plus one
-  Cosmos read and one write, inside the Consumption free grants
-  and the serverless Cosmos free tier at clinic volume — ~$0,
-  the same as the reminders case's own numbers. The worked cost
-  lands with the deployment guide on day 5.
-- Delete the resource group when done:
-  `az group delete --name <rg> --yes`
-- Never commit `local.settings.json` — the Cosmos DB key lives
-  there. Use the `.example` file as the template.
+Worked in full in [DEPLOY.md](DEPLOY.md): at the reminders
+case's clinic volume (30 appointments a day, 6 days a week,
+~780 a month) this case is ~1,150 executions and ~30,000
+Cosmos DB request units a month — inside the Consumption
+free grants (1,000,000 executions, 400,000 GB-seconds) and
+about a cent of serverless Cosmos DB on the container case
+02 already pays for. No SMS, so unlike the reminders case
+there is no per-message bill at all: about **$0.01/month**,
+on clearly labelled assumptions, not quotes.
+
+Cleanup deletes only this case's Function App and storage
+account — the resource group and Cosmos DB are shared with
+the reminders case, and deleting the group would take the
+reminders and the bookings with it. Commands in
+[DEPLOY.md](DEPLOY.md). Never commit `local.settings.json` —
+the Cosmos DB key lives there. Use the `.example` file as
+the template.
 
 
 ## Tests
@@ -765,7 +778,7 @@ curl -X POST "http://localhost:7071/api/ClaimWaitlist/W-abcdef01?code=<function 
 python -m pytest tests/ -q
 ```
 
-167 tests, all local, no Azure needed: the window (opens 30
+173 tests, all local, no Azure needed: the window (opens 30
 minutes before, closes at the end, no window without a
 confirmed appointment or a usable duration), the status (early
 / on-time / late, with the 15-minute grace boundary), the
@@ -822,13 +835,18 @@ entry with no rewrite, 404 / 400 / 422 for each case; and the
 offer on cancellation — a freed slot is offered to the first
 in line, nobody waiting writes only the cancellation, another
 practitioner's line and another day's line are not offered),
-and the config validation (valid passes, empty lists
+the config validation (valid passes, empty lists
 every missing setting, blank counts as missing, placeholder
 rejected, endpoint must be https, time zone must be a real
-IANA zone, bad clinic contact rejected).
+IANA zone, bad clinic contact rejected), and the pre-deploy
+smoke check (settings file fills missing names but the
+environment wins, a missing file loads nothing, the offline
+dry run checks a patient in and claims a freed slot, and
+`main` passes with a valid config and fails — naming the
+config, not the rules — without one).
 
 
-## Build plan — day 4 of 5 (2026-12-12)
+## Build plan — day 5 of 5 (2026-12-13), case finished
 
 - **Commit 1 (2026-12-09):** scaffold + README + check-in
   rules + HTTP trigger. The endpoint marks a confirmed
@@ -865,27 +883,42 @@ IANA zone, bad clinic contact rejected).
   The offer does not check the session length fits the freed
   slot — the desk checks that when they ring.
 - **Commit 5 (2026-12-13):** deployment + cost — the deploy
-  guide for this function app (same resource group and Cosmos
-  DB as the reminders case, one app or two), worked cost from
-  the case's own numbers, and a pre-deploy smoke check
-  (config + offline confirm → check-in → day sheet dry run,
-  never touching Azure).
+  guide in [DEPLOY.md](DEPLOY.md) (same resource group and
+  Cosmos DB as the reminders case, but a second Function App
+  so the desk's key cannot run the reminder timer and a bad
+  publish cannot take the reminders down), worked cost from
+  the case's own numbers (~$0.01/month, no SMS bill), and a
+  pre-deploy smoke check in `scripts/smoke_check.py` (config
+  validation + an offline dry run — confirmed booking →
+  check-in → day sheet, then cancel → waitlist offer →
+  claim — never touching Azure). Case finished.
 
 
 ## Case status
 
-**Day 4 of 5 (2026-12-12).** What lands today: the waitlist
-— the `JoinWaitlist`, `Waitlist` and `ClaimWaitlist` HTTP
-triggers and the pure rules in `shared/waitlist.py`, 167 local
-tests (75 new). A cancellation now offers the freed slot to
-the first patient in line for that practitioner and day, and a
-claim re-books the slot to them. What it does not do yet — the
-honest limits: no deployment guide or worked cost (commit 5),
-no real Azure deploy was run from this environment, and the
-local `func start` run is still unverified. Two follow-ups live
-in the reminders case (02): its timer still texts a cancelled
-booking, and its double-booking check still sees a cancelled
-slot — both need a one-line `status` filter there before the
-cancellation is fully honoured outside this case. The first
-end-to-end run — confirm a booking, check it in, read the
-document back with `attended: true` — is still the proof.
+**Finished — day 5 of 5 (2026-12-13).** What lands today:
+the deployment guide ([DEPLOY.md](DEPLOY.md)) and the
+pre-deploy smoke check (`scripts/smoke_check.py`), 173 local
+tests (6 new). The case as a whole: six HTTP triggers on the
+reminders case's own Cosmos DB documents — check-in with its
+30-minute window and early / on-time / late status, the day
+sheet, cancellation that frees the slot, and a waitlist that
+is offered the freed slot and can claim it — with startup
+config validation from day 1 and no SMS anywhere. Worked
+cost is about a cent a month at clinic volume, because there
+is no per-message bill.
+
+What it does not do — the honest limits, unchanged by
+finishing: no real Azure deploy was run from this
+environment and the local `func start` run is still
+unverified, so the first end-to-end run (confirm a booking,
+check it in, read the document back with `attended: true`)
+is still the proof — DEPLOY.md Step 5 is that checklist. Two
+follow-ups still live in the reminders case (02): its timer
+still texts a cancelled booking, and its double-booking
+check still sees a cancelled slot — both need a one-line
+`status` filter there before cancellation is fully honoured
+outside this case. The waitlist offer is logged, not texted,
+nothing sweeps expired offers, and the offer does not check
+the session length fits the freed slot — the desk checks
+that when they ring.
