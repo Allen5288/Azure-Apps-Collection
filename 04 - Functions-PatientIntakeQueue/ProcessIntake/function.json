@@ -1,0 +1,12 @@
+{
+    "bindings": [
+        {
+            "connection": "AzureWebJobsStorage",
+            "direction": "in",
+            "name": "msg",
+            "queueName": "patient-intake",
+            "type": "queueTrigger"
+        }
+    ],
+    "scriptFile": "__init__.py"
+}
