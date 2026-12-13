@@ -88,6 +88,18 @@ The patient has arrived — did they turn up? The front desk calls `POST /api/Ch
 
 [📖 View Project Details](./03%20-%20Functions-ClinicCheckIn/README.md)
 
+### 04 - Functions-PatientIntakeQueue
+
+**Technology Stack:** Python, Azure Functions (HTTP + Storage Queue Trigger), Storage Queue
+
+**Architecture:** Queue-triggered new-patient intake for the same Sydney physiotherapy clinic
+
+The website form gets a fast 202 and the enquiry goes onto a Storage Queue (`patient-intake`); a queue-triggered function re-validates it and triages it onto an urgent / soon / routine callback list with a Sydney business-hours callback-by time. A message that can never be processed retries 5 times and lands in the `patient-intake-poison` queue instead of being dropped, and every message carries an idempotency key so a double submit is recognisable. Triage is front-desk routing, not diagnosis.
+
+**Status:** Started 2026-12-14 (1 of 5) — SubmitIntake + ProcessIntake, validation and triage rules, 39 local tests. Next: Cosmos DB storage + status endpoint, poison-queue report, duplicate check + callback list, deployment + cost.
+
+[📖 View Project Details](./04%20-%20Functions-PatientIntakeQueue/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
@@ -146,7 +158,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The clinic check-in case (03) finished 2026-12-13 — attendance is recorded on the reminders case's own documents, so its no-show rate stops being an upper bound the day the desk starts checking patients in. Suggested next case: a queue-triggered patient intake (HTTP form → Storage Queue → triage function, with poison-queue handling), a trigger type this collection has not used yet.
+- The patient intake queue case (04) started 2026-12-14 — the first queue trigger in this collection, with poison-queue handling to follow on day 3.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
