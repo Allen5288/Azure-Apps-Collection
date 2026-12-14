@@ -155,13 +155,21 @@ def test_submit_rejects_invalid_form_without_enqueueing():
     assert out.value is None
 
 
+class _QueueMessage:
+    """The two members ProcessIntake uses. azure-functions
+    1.26 QueueMessage takes neither a positional body nor a
+    dequeue_count, so the real class cannot be built in tests."""
+
+    def __init__(self, body, dequeue_count=1):
+        self._body = body
+        self.dequeue_count = dequeue_count
+
+    def get_body(self):
+        return self._body
+
+
 def _queue_message(body, dequeue_count=1):
-    try:
-        return func.QueueMessage(body=body, dequeue_count=dequeue_count)
-    except TypeError:
-        message = func.QueueMessage(body)
-        message.dequeue_count = dequeue_count
-        return message
+    return _QueueMessage(body, dequeue_count)
 
 
 def test_process_triages_a_queued_message():
