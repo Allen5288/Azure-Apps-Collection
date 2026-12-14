@@ -37,10 +37,10 @@ Storage Queue: patient-intake
 ProcessIntake (queue trigger)
   │  1. Re-validate the message (it may be old, or edited)
   │  2. Triage in shared/intake.py: urgent / soon / routine
-  │  3. Log the triaged record with its callback-by time
+  │  3. Store the triaged record in Cosmos DB (partition /phone)
   ▼
 Callback list for the front desk
-     (day 2 stores the record in Cosmos DB)
+  GET /api/IntakeStatus/{intake_id} — look one intake up by id
 ```
 
 The queue is the point. The patient gets a fast, honest answer
@@ -103,9 +103,15 @@ curl -X POST http://localhost:7071/api/SubmitIntake \
 # 202 {"intake_id": "intake-…", "status": "queued", …}
 ```
 
-The queue trigger then logs the triaged record. No real Azure
-deploy has been run for this case yet; the rules are covered
-by local tests:
+The queue trigger then stores the triaged record, and
+`GET /api/IntakeStatus/{intake_id}` returns its desk view
+(who, which callback list, by when). A 404 means "not
+processed yet", not "lost" — the response says so. Without
+Cosmos settings the store falls back to in-memory with a loud
+log warning (local only; records vanish on restart), and
+partial Cosmos settings raise instead of falling back. No
+real Azure deploy has been run for this case yet; the rules
+and store are covered by local tests:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -114,13 +120,16 @@ python -m pytest tests -q
 
 ## Build plan
 
-- **Day 1 (2026-12-14, this commit):** scaffold, `SubmitIntake`
+- **Day 1 (2026-12-14):** scaffold, `SubmitIntake`
   HTTP trigger with queue output binding, `ProcessIntake`
   queue trigger, validation + triage + callback-by rules in
   `shared/intake.py`, local tests.
-- **Day 2:** store the triaged record in Cosmos DB (partition
-  `/phone`, same account as cases 02–03) and add a status
-  endpoint so the desk can look an intake up by id.
+- **Day 2 (2026-12-15, this commit):** store the triaged
+  record in Cosmos DB (partition `/phone`, same account as
+  cases 02–03, container `patient-intakes`) via
+  `shared/store.py`, upsert-by-id so a queue retry overwrites
+  rather than duplicates, plus `GET
+  /api/IntakeStatus/{intake_id}` for the desk.
 - **Day 3:** poison-queue report — list what landed in
   `patient-intake-poison` and why, so a stuck enquiry is
   actioned instead of discovered weeks later.
