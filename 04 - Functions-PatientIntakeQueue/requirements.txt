@@ -5,6 +5,9 @@
 #
 # azure-functions 2.x needs Python 3.13+; this case runs on Python 3.12
 # (Functions v4, same as the finished cases), so the 1.x line is the
-# latest that applies. Day 1 needs no Cosmos DB client — the triaged
-# record is logged, and storage lands on day 2.
+# latest that applies.
 azure-functions==1.26.0
+# Day 2: the triaged record is stored in Cosmos DB (partition
+# /phone). Same pin as cases 02-03; imported lazily in
+# shared/store.py so local tests do not need it installed.
+azure-cosmos==4.17.1
