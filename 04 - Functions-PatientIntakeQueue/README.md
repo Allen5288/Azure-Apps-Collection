@@ -41,6 +41,8 @@ ProcessIntake (queue trigger)
   ▼
 Callback list for the front desk
   GET /api/IntakeStatus/{intake_id} — look one intake up by id
+   Stuck enquiries
+     GET /api/PoisonReport — peek patient-intake-poison, with reasons
 ```
 
 The queue is the point. The patient gets a fast, honest answer
@@ -73,14 +75,26 @@ right channel for one.
   form no longer valid) → `ProcessIntake` re-raises. The
   runtime retries up to `maxDequeueCount` (5, in `host.json`)
   and then moves the message to the `patient-intake-poison`
-  queue. It is parked and visible, not dropped. Day 3 adds the
-  report that reads the poison queue.
+  queue. It is parked and visible, not dropped: `GET
+  /api/PoisonReport` reads that queue (peek only) and says why
+  each message is there.
 - **Transient failure** → same retry path. Nothing in this case
   catches-and-swallows an error, because a swallowed error
   deletes the message and loses the enquiry.
 - **Double submit** → every message carries an idempotency key
   (hash of phone + reason), so day 4's duplicate check can
   recognise the second copy instead of ringing twice.
+
+## Poison-queue report (2026-12-16)
+
+A poison queue nobody looks at is only a slower way to lose an enquiry, so day 3 adds the report: `GET /api/PoisonReport` (function auth, like `IntakeStatus`, because it names patients and phone numbers).
+- **Peek only.** The report uses `peek_messages`, which does not dequeue, hide or delete anything and does not change the dequeue count. Azure peeks at most 32 messages per call (`?limit=` 1–32), and the report sets `truncated` when the approximate queue count says there may be more.
+- **The why is re-derived, not guessed.** Each message is run back through the same parser `ProcessIntake` uses: `not_json`, `not_object`, `unsupported_version`, `missing_intake_id` or `invalid_intake`. `parses_cleanly` means it validates now, so the original failure was likely transient or downstream — check `IntakeStatus/{intake_id}` before replaying, so the patient is not rung twice.
+- **Who, not what.** Items carry intake id, name, phone, times and dequeue count — enough to ring the patient — but not the health reason or email.
+- **Empty is healthy.** Before anything has poisoned, `patient-intake-poison` may not exist yet; the report returns an empty list with a note, not an error. `action_required` is true exactly when items exist, and `by_category` groups them.
+- **No automatic replay.** There is deliberately no replay or delete endpoint. Acting on a stuck enquiry stays manual: fix the cause, check `IntakeStatus`, then requeue the original message to `patient-intake` and remove the poison copy — or ring the patient for a fresh enquiry.
+
+The report reuses the `AzureWebJobsStorage` connection the triggers already use, so it adds no new secret (`azure-storage-queue` pinned in `requirements.txt`, imported lazily). No live Azure deploy has read a real poison queue for this case yet; the client is covered locally by a fake with peek/properties surface and tripwires against receive/delete.
 
 ## Running it locally
 
@@ -124,15 +138,16 @@ python -m pytest tests -q
   HTTP trigger with queue output binding, `ProcessIntake`
   queue trigger, validation + triage + callback-by rules in
   `shared/intake.py`, local tests.
-- **Day 2 (2026-12-15, this commit):** store the triaged
+- **Day 2 (2026-12-15):** store the triaged
   record in Cosmos DB (partition `/phone`, same account as
   cases 02–03, container `patient-intakes`) via
   `shared/store.py`, upsert-by-id so a queue retry overwrites
   rather than duplicates, plus `GET
   /api/IntakeStatus/{intake_id}` for the desk.
-- **Day 3:** poison-queue report — list what landed in
-  `patient-intake-poison` and why, so a stuck enquiry is
-  actioned instead of discovered weeks later.
+- **Day 3 (2026-12-16, this commit):** poison-queue report —
+  `GET /api/PoisonReport` peeks `patient-intake-poison` and lists
+  what landed there and why, so a stuck enquiry is actioned
+  instead of discovered weeks later.
 - **Day 4:** duplicate detection on the idempotency key, plus
   the callback list endpoint (today's calls, urgent first).
 - **Day 5:** deployment guide, worked cost (queue + consumption
