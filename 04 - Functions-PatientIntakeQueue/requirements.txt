@@ -11,3 +11,8 @@ azure-functions==1.26.0
 # /phone). Same pin as cases 02-03; imported lazily in
 # shared/store.py so local tests do not need it installed.
 azure-cosmos==4.17.1
+# Day 3: the poison-queue report peeks patient-intake-poison via
+# the Storage Queue SDK, reusing the AzureWebJobsStorage
+# connection the triggers already use (no new secret). Imported
+# lazily in shared/poison.py so local tests do not need it.
+azure-storage-queue==12.18.2
