@@ -18,6 +18,14 @@ Two implementations behind one small interface:
   fallback when no Cosmos settings are present, and it says so
   in the log: records held in memory vanish on restart, which
   is fine for a laptop and never acceptable silently in Azure.
+
+Day 4 adds the two reads the duplicate check and the callback
+list need: ``list_by_phone`` (the duplicate check only ever
+compares enquiries from the same number, and ``/phone`` is the
+partition key, so this is the cheap query the container was
+shaped for) and ``list_triaged`` (every record still waiting
+for a call; duplicates are stored with a different status and
+stay off the list).
 """
 
 from __future__ import annotations
@@ -39,6 +47,20 @@ class InMemoryIntakeStore:
     def get_by_id(self, intake_id: str) -> dict | None:
         record = self._records.get(intake_id)
         return dict(record) if record else None
+
+    def list_by_phone(self, phone: str) -> list[dict]:
+        return [
+            dict(record)
+            for record in self._records.values()
+            if record.get("phone") == phone
+        ]
+
+    def list_triaged(self) -> list[dict]:
+        return [
+            dict(record)
+            for record in self._records.values()
+            if record.get("status") == "triaged"
+        ]
 
 
 class CosmosIntakeStore:
@@ -78,6 +100,32 @@ class CosmosIntakeStore:
         )
         return rows[0] if rows else None
 
+    def list_by_phone(self, phone: str) -> list[dict]:
+        # Single-partition query: /phone is the partition key,
+        # so the duplicate check reads one patient's enquiries
+        # without scanning the container.
+        return list(
+            self._container.query_items(
+                query="SELECT * FROM c WHERE c.phone = @phone",
+                parameters=[{"name": "@phone", "value": phone}],
+                partition_key=phone,
+            )
+        )
+
+    def list_triaged(self) -> list[dict]:
+        # The callback list spans every phone, so this one is
+        # cross-partition. At clinic volume (tens of intakes a
+        # day, and only the still-triaged ones match) that is
+        # cheap; ordering and filtering happen in
+        # shared/callbacks.py, where the tests can pin them.
+        return list(
+            self._container.query_items(
+                query="SELECT * FROM c WHERE c.status = @status",
+                parameters=[{"name": "@status", "value": "triaged"}],
+                enable_cross_partition_query=True,
+            )
+        )
+
 
 COSMOS_SETTINGS = ("COSMOS_ENDPOINT", "COSMOS_KEY", "COSMOS_DATABASE", "COSMOS_CONTAINER")
 
@@ -112,11 +160,14 @@ def public_status(record: dict) -> dict:
     """What the status endpoint returns for one record.
 
     The desk needs who, how urgent, and by when — not the
-    triage internals or the idempotency key.
+    triage internals or the idempotency key. A duplicate says
+    which original enquiry it duplicates, so the desk rings
+    about that one instead of treating the copy as lost.
     """
     return {
         "intake_id": record["intake_id"],
         "status": record["status"],
+        "duplicate_of": record.get("duplicate_of"),
         "name": record["name"],
         "phone": record["phone"],
         "priority": record["priority"],

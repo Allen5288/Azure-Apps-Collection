@@ -40,6 +40,7 @@ ProcessIntake (queue trigger)
   │  3. Store the triaged record in Cosmos DB (partition /phone)
   ▼
 Callback list for the front desk
+  GET /api/CallbackList — who to ring, urgent first
   GET /api/IntakeStatus/{intake_id} — look one intake up by id
    Stuck enquiries
      GET /api/PoisonReport — peek patient-intake-poison, with reasons
@@ -82,8 +83,9 @@ right channel for one.
   catches-and-swallows an error, because a swallowed error
   deletes the message and loses the enquiry.
 - **Double submit** → every message carries an idempotency key
-  (hash of phone + reason), so day 4's duplicate check can
-  recognise the second copy instead of ringing twice.
+  (hash of phone + reason), and the duplicate check below
+  recognises the second copy instead of ringing twice. The copy
+  is stored marked `duplicate`, never dropped.
 
 ## Poison-queue report (2026-12-16)
 
@@ -95,6 +97,21 @@ A poison queue nobody looks at is only a slower way to lose an enquiry, so day 3
 - **No automatic replay.** There is deliberately no replay or delete endpoint. Acting on a stuck enquiry stays manual: fix the cause, check `IntakeStatus`, then requeue the original message to `patient-intake` and remove the poison copy — or ring the patient for a fresh enquiry.
 
 The report reuses the `AzureWebJobsStorage` connection the triggers already use, so it adds no new secret (`azure-storage-queue` pinned in `requirements.txt`, imported lazily). No live Azure deploy has read a real poison queue for this case yet; the client is covered locally by a fake with peek/properties surface and tripwires against receive/delete.
+
+## Duplicate detection and the callback list (2026-12-17)
+
+Day 4 closes the loop the idempotency key opened on day 1, and gives the desk its morning list.
+
+**Duplicates.** Before `ProcessIntake` stores a record, it reads the stored enquiries for the same phone number (`list_by_phone` in `shared/store.py` — a single-partition query, which is what the `/phone` partition key was chosen for) and runs `shared/duplicates.py`:
+
+- `exact` — the idempotency keys match: same phone, same reason text. A double-tap or a browser retry.
+- `similar` — the reason word sets overlap at Jaccard similarity 0.6 or higher, so "Lower back pain after gardening" re-sent as "…gardening yesterday" is caught without pretending to understand the words. Filler words are ignored; the threshold errs towards keeping both enquiries, because a second call is a small annoyance and a swallowed enquiry is a lost patient.
+- Same phone is required, and the two submissions must be within 72 hours. The same back pain reported again next month is a new enquiry; a new problem from the same phone this week is too.
+- A copy is **stored, marked `duplicate`, and pointed at the original** (`duplicate_of`, match type and similarity on the record, `duplicate_of` also in the `IntakeStatus` response). It never joins the callback list, a third copy points at the original rather than the second copy, and a queue retry of the same message is excluded by id so it still upserts instead of duplicating itself. If the by-phone read fails, the message retries rather than guessing "not a duplicate".
+
+**Callback list.** `GET /api/CallbackList` (function auth, like the other desk endpoints) returns every `triaged` record in the order the desk should work it: urgent, then soon, then routine; earliest callback-by first inside each priority. Filters narrow it without changing the order — `?priority=`, `?route=`, `?due=all|overdue|today` (today is Sydney time and includes anything already overdue, because yesterday's missed call is still today's first job) and `?limit=` 1–100 with `total_matching`/`truncated` when the page is not the whole list. `by_priority` and `overdue_count` summarise the matching set. Items carry name, phone, priority, route, callback-by, overdue flag and preferred days — not the health reason, email or triage internals. An unknown filter is a 400, never a silently unfiltered list; a partial Cosmos configuration is a 503 naming the missing settings, and a store failure is a plain 502.
+
+No live Azure deploy has run this yet: the Cosmos queries are covered locally by a fake container (single-partition by phone, cross-partition for the triaged list), and the rules and ordering are pure functions with their own tests.
 
 ## Running it locally
 
@@ -117,9 +134,11 @@ curl -X POST http://localhost:7071/api/SubmitIntake \
 # 202 {"intake_id": "intake-…", "status": "queued", …}
 ```
 
-The queue trigger then stores the triaged record, and
-`GET /api/IntakeStatus/{intake_id}` returns its desk view
-(who, which callback list, by when). A 404 means "not
+The queue trigger then stores the triaged record (or marks it
+a duplicate of an earlier enquiry from the same phone),
+`GET /api/CallbackList` returns the desk's call list in order,
+and `GET /api/IntakeStatus/{intake_id}` returns one record's
+desk view (who, which callback list, by when). A 404 means "not
 processed yet", not "lost" — the response says so. Without
 Cosmos settings the store falls back to in-memory with a loud
 log warning (local only; records vanish on restart), and
@@ -144,12 +163,14 @@ python -m pytest tests -q
   `shared/store.py`, upsert-by-id so a queue retry overwrites
   rather than duplicates, plus `GET
   /api/IntakeStatus/{intake_id}` for the desk.
-- **Day 3 (2026-12-16, this commit):** poison-queue report —
+- **Day 3 (2026-12-16):** poison-queue report —
   `GET /api/PoisonReport` peeks `patient-intake-poison` and lists
   what landed there and why, so a stuck enquiry is actioned
   instead of discovered weeks later.
-- **Day 4:** duplicate detection on the idempotency key, plus
-  the callback list endpoint (today's calls, urgent first).
+- **Day 4 (2026-12-17, this commit):** duplicate detection on
+  the idempotency key plus similar-reason matching within
+  72 hours, and the callback list endpoint (urgent first,
+  filterable by priority, route and due).
 - **Day 5:** deployment guide, worked cost (queue + consumption
   functions at clinic volume), pre-deploy smoke check, case
   finished.
