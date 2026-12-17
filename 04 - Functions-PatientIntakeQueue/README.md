@@ -113,6 +113,49 @@ Day 4 closes the loop the idempotency key opened on day 1, and gives the desk it
 
 No live Azure deploy has run this yet: the Cosmos queries are covered locally by a fake container (single-partition by phone, cross-partition for the triaged list), and the rules and ordering are pure functions with their own tests.
 
+## Deploying it (2026-12-18 — case finished)
+
+Day 5 closes the case. [DEPLOY.md](DEPLOY.md) is the full
+guide: resources (storage account holding the queue, shared
+Cosmos DB account with its own `patient-intakes` container
+partitioned by `/phone`, Consumption-plan function app in
+`australiaeast`), app settings, publish, and a five-step live
+verification using the clinic's own number — submit, callback
+list, identical resubmission marked duplicate, poison report
+empty and healthy.
+
+Two new guards come with it:
+
+- **Deploy-time config validation** (`shared/config.py`).
+  Every setting a deploy needs is checked at once and all
+  problems listed together. It is stricter than the local
+  fallbacks on purpose: Azurite storage, missing or
+  placeholder Cosmos settings, or the wrong time zone fail
+  the check, because in Azure those values mean no queue, or
+  patient enquiries held in process memory until the next
+  restart.
+- **Pre-deploy smoke check** (`scripts/smoke_check.py`).
+  Loads `local.settings.json`, runs the config validation,
+  then runs synthetic enquiries offline through validate →
+  queue envelope → triage → duplicate check → callback list
+  → poison diagnosis. It enqueues and stores nothing real,
+  and exits non-zero naming the failing check. A settings
+  file copied from the `.example` template and not filled in
+  is expected to fail it.
+
+Worked cost, assumptions stated in DEPLOY.md (15 enquiries a
+day, 6 days a week, ~390/month; rates labelled assumptions,
+not quotes): about a cent a month, effectively $0 — there is
+no per-message charge, and a burst of enquiries drains from
+the queue instead of failing.
+
+No real Azure deploy has been run for this case, and the
+local `func start` run is still unverified; the tests and
+smoke check cover the rules offline, and DEPLOY.md Step 5 is
+the live proof. The website form also still needs a
+server-side proxy holding the function key — a key in
+browser code is a published key.
+
 ## Running it locally
 
 Needs Python 3.12, Azure Functions Core Tools (`func`) and
@@ -167,13 +210,15 @@ python -m pytest tests -q
   `GET /api/PoisonReport` peeks `patient-intake-poison` and lists
   what landed there and why, so a stuck enquiry is actioned
   instead of discovered weeks later.
-- **Day 4 (2026-12-17, this commit):** duplicate detection on
+- **Day 4 (2026-12-17):** duplicate detection on
   the idempotency key plus similar-reason matching within
   72 hours, and the callback list endpoint (urgent first,
   filterable by priority, route and due).
-- **Day 5:** deployment guide, worked cost (queue + consumption
-  functions at clinic volume), pre-deploy smoke check, case
-  finished.
+- **Day 5 (2026-12-18, this commit):** deployment guide
+  ([DEPLOY.md](DEPLOY.md)), worked cost (queue + consumption
+  functions at clinic volume, ~$0/month), deploy-time config
+  validation (`shared/config.py`) and a pre-deploy smoke check
+  (`scripts/smoke_check.py`). **Case finished 5 of 5.**
 
 ## Notes
 

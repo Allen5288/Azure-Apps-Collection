@@ -96,7 +96,7 @@ The patient has arrived — did they turn up? The front desk calls `POST /api/Ch
 
 The website form gets a fast 202 and the enquiry goes onto a Storage Queue (`patient-intake`); a queue-triggered function re-validates it and triages it onto an urgent / soon / routine callback list with a Sydney business-hours callback-by time. A message that can never be processed retries 5 times and lands in the `patient-intake-poison` queue instead of being dropped, and every message carries an idempotency key so a double submit is recognisable. Triage is front-desk routing, not diagnosis.
 
-**Status:** Started 2026-12-14 (1 of 5) — SubmitIntake + ProcessIntake, validation and triage rules, 39 local tests. Next: Cosmos DB storage + status endpoint, poison-queue report, duplicate check + callback list, deployment + cost.
+**Status:** Finished 2026-12-18 (5 of 5) — SubmitIntake + ProcessIntake with validation and triage, Cosmos DB storage (partition `/phone`) + status endpoint, poison-queue report, duplicate detection + callback list, deploy-time config validation, a deployment guide with worked cost (~$0/month), and a pre-deploy smoke check. No real Azure deploy run yet.
 
 [📖 View Project Details](./04%20-%20Functions-PatientIntakeQueue/README.md)
 
@@ -158,7 +158,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The patient intake queue case (04) started 2026-12-14 — the first queue trigger in this collection, with poison-queue handling to follow on day 3.
+- The patient intake queue case (04) finished 2026-12-18 — the first queue trigger in this collection, with poison-queue handling, duplicate detection and a callback list.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
