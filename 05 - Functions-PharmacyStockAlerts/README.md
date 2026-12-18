@@ -1,0 +1,197 @@
+# 05 - Functions pharmacy stock alerts
+
+> Daily build, started 2026-12-19. The sixth Azure case,
+> after the finished AsyncUserRegisterApi mirror (00), the
+> finished BlobTrigger thumbnail pipeline (01), the finished
+> booking reminders (02), the finished clinic check-in (03)
+> and the finished patient intake queue (04). A different
+> counter this time: a community pharmacy, and the shelf
+> that turns out to be empty when a patient is standing at
+> it.
+
+## What this is
+
+A pharmacy runs on reorder points. Every line on the shelf
+has a level at which ordering should start, set by how fast
+it sells and how long the wholesaler takes to deliver. The
+failure mode is not exotic: counts live in someone's head or
+on a sticky note, the morning order goes out from memory,
+and a fast-moving line is discovered empty at the counter.
+
+This case puts the count and the check in two small
+functions:
+
+```text
+Staff count a shelf / dispensing system reports a level
+  │  POST /api/RecordStock
+  ▼
+RecordStock (HTTP trigger, function auth)
+  │  1. Validate the count in shared/stock.py
+  │     (SKU shape, whole-number counts, name required)
+  │  2. Store it via the shared/store.py seam
+  │  3. Return the record with its derived status:
+  │     ok / low / out_of_stock -- known immediately,
+  │     not at the next check
+  ▼
+CheckLowStock (timer trigger, 07:30 Sydney, Mon-Sat)
+  │  1. Read every recorded line
+  │  2. For each line at or below its reorder point,
+  │     write an alert record: quantity, reorder point,
+  │     suggested order quantity, supplier
+  │  3. Alert ids are alert-<SKU>-<check date>, so a
+  │     re-run the same day creates no duplicates
+  ▼
+Morning order list (alert records; reading them back
+over HTTP and notifying staff are later days)
+```
+
+The timer is the point, and so is the idempotent alert id.
+The check runs before opening, when the order can still go
+out with the wholesaler's morning run; and because the alert
+identity is derived from the line and the day, the check is
+safe to re-run -- after a bad count is fixed, or if the
+timer fires twice -- without the order list doubling.
+
+## The rules
+
+`shared/stock.py` is pure functions, no Azure imports:
+
+| Status | Rule |
+| --- | --- |
+| `out_of_stock` | quantity on hand is 0 |
+| `low` | quantity is at or below the reorder point |
+| `ok` | quantity is above the reorder point |
+
+At the reorder point counts as low, not ok: the reorder
+point is the level at which ordering should start, so
+waiting for one more sale is already late. A reorder point
+of 0 means "only tell me when it is gone", which the same
+rule gives for free.
+
+The suggested order quantity prefers a staff-set
+`reorder_quantity` -- they know the pack sizes and shelf
+space. Without one, the suggestion tops back up to twice
+the reorder point, with a floor of 1 so an out-of-stock
+line never suggests ordering nothing. Alerts are ordered
+worst first (out of stock before low, then by SKU), and each
+alert snapshots the numbers it was raised on, so the morning
+list still explains itself after counts change later in the
+day.
+
+Validation is strict about shape and quiet about extras:
+SKUs are 3-32 characters of letters, digits and hyphens
+(safe in a document id and an alert id without escaping),
+counts are whole numbers (a JSON `true` is not a stock
+count), and unknown fields are dropped, not stored.
+
+## Failure behaviour
+
+- **Bad JSON** -> 400. **Well-formed JSON, unusable record**
+  (bad SKU, negative count, missing name) -> 422 with the
+  reason, nothing stored. The caller fixes it while they are
+  still looking at the shelf.
+- **Duplicate timer firing / manual re-run** -> the same
+  alert ids are rebuilt, the store refuses them, and the run
+  summary logs them as suppressed duplicates. One alert per
+  line per day.
+- **Still low tomorrow** -> a new alert, because the date is
+  part of the identity. A line that stays low keeps
+  appearing on the morning list until it is restocked; a
+  restocked line stops alerting on the next check.
+- **Nothing recorded yet** -> the check is a quiet no-op
+  that logs zero lines checked, not an error.
+
+## Honest limits (day 1)
+
+- **The store is in process memory.** `shared/store.py` is a
+  seam, not a database: records vanish on restart, and two
+  function instances would each see only their own copy --
+  which would break both the counts and the duplicate-alert
+  guarantee. Day 2 puts Cosmos DB behind the same interface
+  (partition `/sku`). Until then this runs locally and in
+  tests, not in Azure.
+- **Alerts are records, not notifications.** Nothing emails,
+  texts or displays the morning list yet; day 3 adds the
+  read endpoint and staff notification. Today the evidence
+  of a run is the log summary and the stored alert records.
+- **One alert per line per day cuts both ways.** If a line
+  is restocked and sells through again the same day, the
+  second drop does not raise a fresh alert until tomorrow.
+  Resolving and re-opening alerts within a day is part of
+  the later alert-lifecycle work, not day 1.
+- **Counts are only as fresh as the last post.** There is
+  no dispensing-system integration and no expiry-date
+  tracking in this case; a line nobody recounts keeps
+  alerting on stale numbers.
+- **No live Azure deploy has been run for this case**, and
+  the local `func start` run is unverified. The rules, the
+  store seam and the trigger wiring are covered by local
+  tests with a stubbed `azure.functions` when the real
+  package is absent.
+
+## Running it locally
+
+Needs Python 3.12 and Azure Functions Core Tools (`func`):
+
+```bash
+cp local.settings.json.example local.settings.json
+pip install -r requirements.txt
+func start
+```
+
+```bash
+curl -X POST http://localhost:7071/api/RecordStock \
+  -H "Content-Type: application/json" \
+  -d '{"sku":"PARA-500-24","name":"Paracetamol 500mg 24 pack",
+       "quantity_on_hand":6,"reorder_point":10,
+       "reorder_quantity":48,"supplier":"Example Wholesaler"}'
+# 201 {"record": {..., "status": "low"}, "created": true}
+```
+
+`WEBSITE_TIME_ZONE=Australia/Sydney` in the settings is what
+makes the timer schedule (`0 30 7 * * 1-6` in
+`CheckLowStock/function.json`) mean 07:30 Sydney time rather
+than 07:30 UTC -- the same setting the booking reminders
+case (02) relies on. Never commit `local.settings.json`; it
+holds secrets once real settings land in it.
+
+Tests need no Azure and no settings:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests -q
+```
+
+## Build plan
+
+- **Day 1 (2026-12-19, this commit):** scaffold,
+  `RecordStock` HTTP trigger, `CheckLowStock` timer trigger
+  (07:30 Sydney, Mon-Sat), validation + status + suggested
+  order rules in `shared/stock.py`, in-memory store seam in
+  `shared/store.py` with idempotent alert records, local
+  tests.
+- **Day 2:** persist stock and alert records in Cosmos DB
+  (partition `/sku`) behind the same store interface, so
+  counts and the duplicate-alert guarantee survive restarts
+  and scale-out; partial Cosmos configuration fails loudly
+  instead of falling back to memory.
+- **Day 3:** morning order list endpoint
+  (`GET /api/OrderList`, function auth, worst first,
+  filterable by supplier) plus a staff notification summary
+  built from the day's alerts.
+- **Day 4:** alert lifecycle -- acknowledge / ordered /
+  resolved states, so a line already on order stops
+  re-alerting, and a resolved line that drops again can
+  raise a fresh alert the same day.
+- **Day 5:** deployment guide, worked cost at pharmacy
+  volume, deploy-time config validation and a pre-deploy
+  smoke check, following the pattern of the finished cases.
+  **Case finished 5 of 5.**
+
+## Notes
+
+- Function auth on `RecordStock`: stock levels are the
+  pharmacy's business, not a public feed.
+- The example supplier and product names in this README and
+  the tests are illustrative, not a real pharmacy's data.
+- Never commit `local.settings.json` -- it holds secrets.

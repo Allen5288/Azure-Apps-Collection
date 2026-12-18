@@ -100,6 +100,28 @@ The website form gets a fast 202 and the enquiry goes onto a Storage Queue (`pat
 
 [📖 View Project Details](./04%20-%20Functions-PatientIntakeQueue/README.md)
 
+### 05 - Functions-PharmacyStockAlerts
+
+**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger)
+
+**Architecture:** Morning low-stock check for a community pharmacy
+
+Staff post a shelf count to `POST /api/RecordStock` and get the
+derived status straight back — ok, low, or out of stock. A timer
+trigger (`CheckLowStock`, 07:30 Sydney, Monday to Saturday) then
+checks every recorded line before opening and writes an alert
+record for each line at or below its reorder point, with a
+suggested order quantity. Alert ids carry the check date
+(`alert-<SKU>-<date>`), so re-running the morning check creates
+no duplicate alerts.
+
+**Status:** Case 1 of 5 landed 2026-12-19 — scaffold, RecordStock
+endpoint, CheckLowStock timer, stock rules and idempotent alert
+records behind an in-memory store seam, local tests. Next: Cosmos
+DB persistence (partition `/sku`), then the morning order list.
+
+[📖 View Project Details](./05%20-%20Functions-PharmacyStockAlerts/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
@@ -158,7 +180,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The patient intake queue case (04) finished 2026-12-18 — the first queue trigger in this collection, with poison-queue handling, duplicate detection and a callback list.
+- The pharmacy stock alerts case (05) started 2026-12-19 — a timer-triggered morning low-stock check with idempotent alert records, after the patient intake queue case (04) finished 2026-12-18.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
