@@ -102,7 +102,7 @@ The website form gets a fast 202 and the enquiry goes onto a Storage Queue (`pat
 
 ### 05 - Functions-PharmacyStockAlerts
 
-**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger)
+**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger), Cosmos DB
 
 **Architecture:** Morning low-stock check for a community pharmacy
 
@@ -115,10 +115,10 @@ suggested order quantity. Alert ids carry the check date
 (`alert-<SKU>-<date>`), so re-running the morning check creates
 no duplicate alerts.
 
-**Status:** Case 1 of 5 landed 2026-12-19 — scaffold, RecordStock
-endpoint, CheckLowStock timer, stock rules and idempotent alert
-records behind an in-memory store seam, local tests. Next: Cosmos
-DB persistence (partition `/sku`), then the morning order list.
+**Status:** Case 2 of 5 landed 2026-12-20 — Cosmos DB persistence (partition /sku) behind the same store interface, duplicate alerts refused by the database (409), partial Cosmos config fails loudly. Next: morning order list endpoint + staff notification.
+
+
+
 
 [📖 View Project Details](./05%20-%20Functions-PharmacyStockAlerts/README.md)
 
