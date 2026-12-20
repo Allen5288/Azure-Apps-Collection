@@ -14,10 +14,13 @@ firing, or a manual re-run after fixing a bad count, creates
 no second alert for the same line on the same day -- the
 summary logs it as suppressed instead.
 
-Day 1 writes alert records and logs the summary; it does not
-send anything anywhere. Notifying staff (and an endpoint to
-read the morning list) is a later day in the build plan, and
-the alert record is the thing that notification will read.
+Day 3 adds the staff notification: when this run raises new
+alerts, the morning order list built from today's alerts
+(shared/orderlist.py) is summarised and sent through the
+sender seam (shared/notify.py) -- the function log by
+default, a configured https webhook when NOTIFY_CHANNEL says
+so. A re-run that creates no new alerts sends no second
+notification, so staff get one summary per morning.
 """
 
 import logging
@@ -26,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import azure.functions as func
 
+from shared.notify import get_sender, notify_after_check
 from shared.store import get_store, run_low_stock_check
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -37,7 +41,11 @@ def main(mytimer: func.TimerRequest) -> None:
         logging.warning("CheckLowStock is running late (past_due)")
 
     now = datetime.now(SYDNEY)
-    summary = run_low_stock_check(get_store(), now.date(), now)
+    store = get_store()
+    summary = run_low_stock_check(store, now.date(), now)
+    notification = notify_after_check(
+        store, summary, now.date(), get_sender()
+    )
 
     for alert in summary["alerts"]:
         logging.info(
@@ -58,4 +66,10 @@ def main(mytimer: func.TimerRequest) -> None:
         summary["lines_needing_order"],
         summary["alerts_created"],
         summary["alerts_suppressed_duplicate"],
+    )
+    logging.info(
+        "CheckLowStock notification: sent=%s channel=%s %s",
+        notification["sent"],
+        notification["channel"],
+        notification.get("subject") or notification.get("reason", ""),
     )

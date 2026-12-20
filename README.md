@@ -115,7 +115,7 @@ suggested order quantity. Alert ids carry the check date
 (`alert-<SKU>-<date>`), so re-running the morning check creates
 no duplicate alerts.
 
-**Status:** Case 2 of 5 landed 2026-12-20 — Cosmos DB persistence (partition /sku) behind the same store interface, duplicate alerts refused by the database (409), partial Cosmos config fails loudly. Next: morning order list endpoint + staff notification.
+**Status:** Case 3 of 5 landed 2026-12-21 — morning order list endpoint (GET /api/OrderList, grouped by supplier, worst first) plus a once-per-morning staff notification summary (log by default, https webhook behind settings). Next: alert lifecycle (acknowledge / ordered / resolved).
 
 
 

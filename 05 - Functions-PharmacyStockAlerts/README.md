@@ -42,8 +42,16 @@ CheckLowStock (timer trigger, 07:30 Sydney, Mon-Sat)
   │  3. Alert ids are alert-<SKU>-<check date>, so a
   │     re-run the same day creates no duplicates
   ▼
-Morning order list (alert records; reading them back
-over HTTP and notifying staff are later days)
+OrderList (HTTP trigger, function auth) + staff notification
+  │  1. GET /api/OrderList reads today's alerts back,
+  │     grouped by supplier, worst first, with totals;
+  │     ?supplier= filters, ?date= reads a past day,
+  │     ?format=text returns the plain-text summary
+  │  2. When the timer raises new alerts, the same summary
+  │     is sent to staff (log by default, https webhook
+  │     when configured); a re-run sends no second copy
+  ▼
+Morning order, placed per supplier before opening
 ```
 
 The timer is the point, and so is the idempotent alert id.
@@ -130,6 +138,54 @@ is a deployment step (day 5 writes it down), and a typo in
 a name should fail, not silently create an empty container
 the morning check then reads as "nothing low".
 
+## Morning order list + staff notification (day 3)
+
+Alert records answer "which lines are low"; staff placing
+the order ask "what do we order, from whom, how much".
+`shared/orderlist.py` turns one day's alerts into that list
+as pure functions: lines worst first (out of stock before
+low, then SKU -- the order the alerts were raised in, so a
+re-read never reshuffles), grouped by supplier because
+orders go out per wholesaler, with "No supplier recorded"
+last rather than dropped. Totals (lines, out of stock, low,
+units to order, supplier groups) are computed in the same
+pass, so the list and the notification summary built from
+it cannot disagree. Aggregation de-duplicates by alert id,
+so the same day's alerts fed in twice give the same list,
+not double quantities; another day's alerts never leak in.
+
+`GET /api/OrderList` (function auth, like `RecordStock`)
+returns the grouped list plus the notification subject/text
+as JSON. `?supplier=` filters to one wholesaler
+(case-insensitive), `?date=YYYY-MM-DD` reads a past day, and
+`?format=text` returns just the plain-text summary -- for a
+quick read or a printed copy at the counter. A malformed or
+future date is a 422, never an empty list: empty must only
+ever mean "nothing to order".
+
+The notification itself (`shared/notify.py`) is a subject
+plus plain text, grouped by supplier, worst lines first --
+plain text survives email, chat webhooks and print without
+a template engine. It goes out through a sender seam after
+the timer raises *new* alerts, built from all of today's
+stored alerts so the summary is the whole morning order
+even if an earlier partial run raised some of them:
+
+- **Log sender (default):** with no `NOTIFY_*` settings, or
+  `NOTIFY_CHANNEL=log`, the summary is written to the
+  function log and nothing is sent anywhere.
+- **Webhook sender:** `NOTIFY_CHANNEL=webhook` plus an
+  `https://` `NOTIFY_WEBHOOK_URL` posts `{subject, text}` as
+  JSON to whatever chat or ticketing webhook the pharmacy
+  already uses.
+
+Notify configuration is all-or-nothing, same rule as
+Cosmos on day 2: a webhook channel with no URL, a URL with
+no channel, or an unknown channel raises naming the
+variables, never their values. A deployed app that believes
+it notifies staff while quietly logging instead is worse
+than one that fails loudly.
+
 ## Failure behaviour
 
 - **Bad JSON** -> 400. **Well-formed JSON, unusable record**
@@ -149,13 +205,41 @@ the morning check then reads as "nothing low".
 - **Partial Cosmos configuration** -> startup raises with
   the missing variable names. No silent in-memory fallback
   once any `COSMOS_*` setting is present.
+- **Bad order-list query** (malformed/future `date`,
+  unknown `format`, blank `supplier`) -> 422 with the
+  reason. An empty list only ever means nothing to order.
+- **Duplicate timer firing** -> no new alerts, so no second
+  staff notification either: one summary per morning.
+- **Notification send fails** (webhook down, non-2xx) ->
+  logged as an error and reported in the run summary; the
+  alerts stay stored and `GET /api/OrderList` still shows
+  the full list. The send is not retried by a re-run,
+  because a re-run raises no new alerts -- that is the
+  price of one-notification-per-morning, stated plainly.
+- **Partial notify configuration** -> raises naming the
+  variables. No silent log-only fallback once any
+  `NOTIFY_*` setting is present.
 
-## Honest limits (day 2)
+## Honest limits (day 3)
 
-- **Alerts are records, not notifications.** Nothing emails,
-  texts or displays the morning list yet; day 3 adds the
-  read endpoint and staff notification. Today the evidence
-  of a run is the log summary and the stored alert records.
+- **The default notification goes to the log, not to a
+  person.** Until `NOTIFY_CHANNEL=webhook` and a real
+  `NOTIFY_WEBHOOK_URL` are configured at deployment, staff
+  see the summary only by reading the log or
+  `GET /api/OrderList`. No real webhook, email or SMS has
+  been sent by this case; the webhook sender is covered by
+  local tests through a fake poster.
+- **A failed send is not retried.** One notification per
+  morning is tied to new alerts being raised, so a webhook
+  outage at 07:30 means staff must read the endpoint that
+  day. Day 4's alert lifecycle is where a retry/ack state
+  would belong.
+- **Supplier grouping is by the recorded string.** The
+  filter matches case-insensitively, but "Example
+  Wholesaler" and "example wholesaler" recorded on
+  different lines form two groups. Consistent supplier
+  names are a data-entry discipline this case does not
+  enforce.
 - **One alert per line per day cuts both ways.** If a line
   is restocked and sells through again the same day, the
   second drop does not raise a fresh alert until tomorrow.
@@ -172,10 +256,13 @@ the morning check then reads as "nothing low".
 - **No live Azure deploy has been run for this case**, and
   no real Cosmos account has been touched: the Cosmos store
   is covered by local tests against a fake container that
-  honours the 404/409 behaviour the code relies on, and the
-  local `func start` run is unverified. The container,
-  its `/sku` partition key and the app settings still have
-  to be created at deployment time (day 5).
+  honours the 404/409 behaviour the code relies on, the
+  order list and notification logic by local tests over
+  plain alert dicts and a fake poster, and the local
+  `func start` run is unverified. The container, its
+  `/sku` partition key and the app settings (Cosmos and
+  notify) still have to be created at deployment time
+  (day 5).
 
 ## Running it locally
 
@@ -203,7 +290,20 @@ curl -X POST http://localhost:7071/api/RecordStock \
        "quantity_on_hand":6,"reorder_point":10,
        "reorder_quantity":48,"supplier":"Example Wholesaler"}'
 # 201 {"record": {..., "status": "low"}, "created": true}
+
+# After the timer has run (or with alerts stored), read the
+# morning list back -- grouped JSON, one supplier, or text:
+curl "http://localhost:7071/api/OrderList"
+curl "http://localhost:7071/api/OrderList?supplier=Example%20Wholesaler"
+curl "http://localhost:7071/api/OrderList?format=text"
 ```
+
+With the example settings as-is (every `NOTIFY_*` value
+blank) the staff summary goes to the function log only. To
+post it to a real webhook, set `NOTIFY_CHANNEL=webhook` and
+`NOTIFY_WEBHOOK_URL` to an `https://` URL in
+`local.settings.json`; setting only one of them fails on
+purpose.
 
 `WEBSITE_TIME_ZONE=Australia/Sydney` in the settings is what
 makes the timer schedule (`0 30 7 * * 1-6` in
@@ -227,16 +327,19 @@ python -m pytest tests -q
   order rules in `shared/stock.py`, in-memory store seam in
   `shared/store.py` with idempotent alert records, local
   tests.
-- **Day 2 (2026-12-20, this commit):** stock and alert
+- **Day 2 (2026-12-20):** stock and alert
   records persist in Cosmos DB (partition `/sku`) behind
   the same store interface, so counts and the
   duplicate-alert guarantee survive restarts and scale-out;
   partial Cosmos configuration fails loudly instead of
   falling back to memory.
-- **Day 3:** morning order list endpoint
-  (`GET /api/OrderList`, function auth, worst first,
-  filterable by supplier) plus a staff notification summary
-  built from the day's alerts.
+- **Day 3 (2026-12-21, this commit):** morning order list
+  endpoint (`GET /api/OrderList`, function auth, worst
+  first, grouped and filterable by supplier, past days and
+  plain-text format) plus a staff notification summary
+  built from the day's alerts, sent once per morning
+  through a log-by-default sender seam with an https
+  webhook channel behind settings.
 - **Day 4:** alert lifecycle -- acknowledge / ordered /
   resolved states, so a line already on order stops
   re-alerting, and a resolved line that drops again can
