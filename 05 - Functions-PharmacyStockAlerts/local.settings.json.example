@@ -7,6 +7,8 @@
         "COSMOS_ENDPOINT": "",
         "COSMOS_KEY": "",
         "COSMOS_DATABASE": "",
-        "COSMOS_CONTAINER": ""
+        "COSMOS_CONTAINER": "",
+        "NOTIFY_CHANNEL": "",
+        "NOTIFY_WEBHOOK_URL": ""
     }
 }
