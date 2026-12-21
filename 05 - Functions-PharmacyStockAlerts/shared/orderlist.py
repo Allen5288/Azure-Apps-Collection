@@ -26,6 +26,15 @@ Aggregation is idempotent: alerts are de-duplicated by id
 before anything is counted, so feeding the same day's
 alerts twice (a re-run check, a retried read) produces the
 same list, not double quantities.
+
+Day 4 (alert lifecycle): an alert that is already
+``ordered``, ``resolved``, or ``snoozed`` until a future
+date is not something to order this morning, so it leaves
+the list -- ordering it again is the double-order the
+lifecycle exists to prevent. The counts ride along as
+``excluded`` so the shorter list still explains itself;
+``open`` and ``acknowledged`` lines (and a snooze whose
+date has arrived) stay, with their state on the line.
 """
 
 from datetime import date
@@ -51,6 +60,7 @@ def _line(alert: dict) -> dict:
         "supplier": alert.get("supplier"),
         "check_date": alert["check_date"],
         "state": alert.get("state", "open"),
+        "escalation_level": alert.get("escalation_level", 0),
     }
 
 
@@ -66,6 +76,8 @@ def build_order_list(alerts, check_date: date, supplier=None) -> dict:
     wanted = supplier.strip().casefold() if supplier else None
 
     by_id = {}
+    excluded_ids = {"ordered": set(), "resolved": set(),
+                    "snoozed": set()}
     for alert in alerts:
         if alert.get("check_date") != check_date.isoformat():
             continue
@@ -73,6 +85,15 @@ def build_order_list(alerts, check_date: date, supplier=None) -> dict:
             recorded = (alert.get("supplier") or "").strip().casefold()
             if recorded != wanted:
                 continue
+        state = alert.get("state") or "open"
+        if state in ("ordered", "resolved"):
+            excluded_ids[state].add(alert["id"])
+            continue
+        if state == "snoozed" and (
+            alert.get("snoozed_until") or ""
+        ) > check_date.isoformat():
+            excluded_ids["snoozed"].add(alert["id"])
+            continue
         # First copy wins; duplicates are the same record.
         by_id.setdefault(alert["id"], alert)
 
@@ -117,6 +138,11 @@ def build_order_list(alerts, check_date: date, supplier=None) -> dict:
         },
         "groups": ordered_groups,
         "items": lines,
+        # Day 4: lines kept off the list by their lifecycle
+        # state, counted so a shorter list explains itself.
+        "excluded": {
+            state: len(ids) for state, ids in excluded_ids.items()
+        },
     }
 
 

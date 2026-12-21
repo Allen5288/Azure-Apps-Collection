@@ -32,12 +32,32 @@ instead of silently falling back to memory: a deployed app
 that quietly holds counts in process memory looks healthy
 while losing them on every restart, which is worse than
 failing loudly at startup.
+
+Day 4 adds ``get_alert`` / ``update_alert`` to both stores
+(the lifecycle in ``shared/lifecycle.py`` needs to fetch one
+alert and write its new state back) and makes
+``run_low_stock_check`` lifecycle-aware: an active alert
+from an earlier day suppresses a fresh one, a resolved line
+that drops again the same day raises a fresh ``-2`` alert,
+restocked lines auto-resolve, and stale open/overdue alerts
+escalate once per day.
 """
 
+import copy
 import logging
 import os
 from datetime import date, datetime
 
+from shared.lifecycle import (
+    ACTIVE_STATES,
+    alert_state,
+    escalate,
+    escalation_due,
+    initialise_alert,
+    parse_alert_id,
+    transition,
+    wake_snoozed,
+)
 from shared.stock import low_stock_alerts, stock_status
 
 # Environment variables (app settings in Azure, values in
@@ -112,11 +132,27 @@ class InMemoryStockStore:
         """
         if alert["id"] in self._alerts:
             return False
-        self._alerts[alert["id"]] = dict(alert)
+        self._alerts[alert["id"]] = copy.deepcopy(alert)
         return True
 
+    def get_alert(self, alert_id: str):
+        alert = self._alerts.get(alert_id)
+        return copy.deepcopy(alert) if alert else None
+
+    def update_alert(self, alert: dict) -> dict:
+        """Replace one alert wholesale (a lifecycle transition).
+
+        Raises KeyError for an unknown id: updating an alert
+        that was never raised is a caller bug, and silently
+        creating it would forge an audit trail.
+        """
+        if alert["id"] not in self._alerts:
+            raise KeyError(alert["id"])
+        self._alerts[alert["id"]] = copy.deepcopy(alert)
+        return copy.deepcopy(alert)
+
     def list_alerts(self, check_date: date = None) -> list:
-        alerts = [dict(a) for a in self._alerts.values()]
+        alerts = [copy.deepcopy(a) for a in self._alerts.values()]
         if check_date is not None:
             alerts = [a for a in alerts if a["check_date"] == check_date.isoformat()]
         alerts.sort(key=lambda a: (a["check_date"], a["sku"]))
@@ -216,6 +252,37 @@ class CosmosStockStore:
                 return False
             raise
         return True
+
+    def get_alert(self, alert_id: str):
+        """Point-read one alert; the id carries its partition.
+
+        ``parse_alert_id`` recovers the SKU from the id, so
+        this stays a single-partition point read, never a
+        cross-partition query. 404 means no such alert.
+        """
+        sku, _, _ = parse_alert_id(alert_id)
+        document = self._read(alert_id, sku)
+        if document is None:
+            return None
+        return _clean(document, drop=("type",))
+
+    def update_alert(self, alert: dict) -> dict:
+        """Write a lifecycle transition back (upsert by id).
+
+        The alert must already exist -- checked with the same
+        point read, so a typo'd id raises KeyError instead of
+        forging a record. Note the honest limit: this is
+        last-writer-wins, with no etag condition, so two staff
+        acting on the same alert in the same second can
+        overwrite each other's history entry. At one
+        pharmacy's volume that is a stated trade-off, not a
+        hidden one; the state machine still refuses illegal
+        jumps from whichever state each writer read.
+        """
+        if self.get_alert(alert["id"]) is None:
+            raise KeyError(alert["id"])
+        saved = self._container.upsert_item({**alert, "type": "alert"})
+        return _clean(saved, drop=("type",))
 
     def list_alerts(self, check_date: date = None) -> list:
         query = "SELECT * FROM c WHERE c.type = @type"
@@ -336,28 +403,104 @@ def reset_store() -> None:
 
 
 def run_low_stock_check(store, check_date: date, now: datetime) -> dict:
-    """One morning check: alert on every line that needs ordering.
+    """One morning check, lifecycle-aware (day 4).
 
-    Returns a summary the timer logs and a later endpoint can
-    show: how many lines were checked, how many needed
-    ordering, and -- the idempotency proof -- how many alerts
-    were newly created versus suppressed as same-day
-    duplicates.
+    Order of business, and why:
+
+    1. Wake snoozes whose date arrived, and auto-resolve
+       active alerts whose line is back above its reorder
+       point -- both before deciding what is still active.
+    2. Escalate alerts nobody acknowledged overnight (and
+       orders past their expected delivery), once per day.
+    3. Raise alerts for lines needing order, unless an
+       active alert for that line already exists -- from
+       today (the day 1 duplicate) or an earlier day (the
+       line is already acknowledged/ordered/snoozed, so a
+       fresh alert would double-order it). A line whose
+       alerts today are all resolved and which is low again
+       raises a fresh alert with an ``-2``/``-3`` id suffix.
     """
     records = store.list_stock()
-    alerts = low_stock_alerts(records, check_date, now)
+    by_sku = {r["sku"]: r for r in records}
+    existing = store.list_alerts()
+
+    auto_resolved = []
+    escalated = []
+    current = []
+    for alert in existing:
+        alert, woke = wake_snoozed(alert, check_date, now)
+        if woke:
+            store.update_alert(alert)
+        record = by_sku.get(alert.get("sku"))
+        if (
+            alert_state(alert) in ACTIVE_STATES
+            and record is not None
+            and stock_status(record) == "ok"
+        ):
+            alert, changed = transition(
+                alert, "resolve", "system", now,
+                note="stock recovered above the reorder point",
+            )
+            if changed:
+                store.update_alert(alert)
+                auto_resolved.append(alert)
+        if escalation_due(alert, check_date):
+            alert = escalate(alert, check_date, now)
+            store.update_alert(alert)
+            escalated.append(alert)
+        current.append(alert)
+
+    active_skus = {
+        a["sku"] for a in current
+        if alert_state(a) in ACTIVE_STATES
+    }
+    today_ids = {
+        a["id"] for a in current
+        if a.get("check_date") == check_date.isoformat()
+    }
+
+    candidates = low_stock_alerts(records, check_date, now)
     created = []
-    suppressed = 0
-    for alert in alerts:
+    suppressed_duplicate = 0
+    suppressed_active = 0
+    fresh_after_resolved = 0
+    for alert in candidates:
+        if alert["sku"] in active_skus:
+            # Same-day active alert is the classic duplicate;
+            # an earlier day's active alert means the line is
+            # already being handled and must not re-alert.
+            if alert["id"] in today_ids:
+                suppressed_duplicate += 1
+            else:
+                suppressed_active += 1
+            continue
+        if alert["id"] in today_ids:
+            # Today's alert exists but is resolved, and the
+            # line is low again: a fresh incident, fresh id.
+            sequence = 2
+            while f"{alert['id']}-{sequence}" in today_ids:
+                sequence += 1
+            alert = {**alert, "id": f"{alert['id']}-{sequence}"}
+            fresh_after_resolved += 1
+        alert = initialise_alert(alert, now)
         if store.save_alert(alert):
             created.append(alert)
+            today_ids.add(alert["id"])
+            active_skus.add(alert["sku"])
         else:
-            suppressed += 1
+            # Lost a race with another instance (Cosmos 409).
+            suppressed_duplicate += 1
     return {
         "check_date": check_date.isoformat(),
         "lines_checked": len(records),
-        "lines_needing_order": len(alerts),
+        "lines_needing_order": len(candidates),
         "alerts_created": len(created),
-        "alerts_suppressed_duplicate": suppressed,
+        "alerts_suppressed_duplicate": suppressed_duplicate,
+        "alerts_suppressed_active": suppressed_active,
+        "alerts_fresh_after_resolved": fresh_after_resolved,
+        "alerts_auto_resolved": len(auto_resolved),
+        "alerts_escalated": len(escalated),
         "alerts": created,
+        "auto_resolved_alerts": auto_resolved,
+        "escalated_alerts": escalated,
     }
