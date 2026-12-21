@@ -28,6 +28,15 @@ is honest: if the first send fails, a re-run will not retry
 it, because no new alerts appear. The order list endpoint
 still shows the full list, and the failure is logged as an
 error, not swallowed.
+
+Day 4 adds one more send trigger: escalations. An alert
+nobody acknowledged overnight (or an order past its
+expected delivery) escalates once per day in the check,
+and that escalation is sent even when no new alert was
+raised -- otherwise the one alert that most needs a human
+would be the one nobody hears about. Escalation is
+once-per-day by construction, so this cannot become a
+notification per timer firing either.
 """
 
 import json
@@ -89,6 +98,29 @@ def build_notification(order_list: dict) -> dict:
                 f"order {item['suggested_order_quantity']}"
             )
     return {"subject": subject, "text": "\n".join(lines)}
+
+
+def build_escalation_notification(escalated, check_date) -> dict:
+    """Subject + text for alerts escalated this morning."""
+    lines = [
+        f"{len(escalated)} pharmacy stock alert(s) escalated "
+        f"on {check_date}: still unacknowledged, or ordered "
+        "past the expected delivery date.",
+    ]
+    for alert in escalated:
+        lines.append(
+            f"- {alert['sku']} {alert['name']}: "
+            f"state {alert.get('state', 'open')}, raised "
+            f"{alert.get('check_date')}, escalation level "
+            f"{alert.get('escalation_level', 0)}"
+        )
+    return {
+        "subject": (
+            f"Pharmacy stock {check_date}: "
+            f"{len(escalated)} alert(s) escalated"
+        ),
+        "text": "\n".join(lines),
+    }
 
 
 class LogNotificationSender:
@@ -183,19 +215,40 @@ def notify_after_check(store, summary: dict, check_date,
     Builds the list from *all* of today's stored alerts, not
     just the ones this run created, so the summary is the
     whole morning order even if an earlier partial run raised
-    some of them. A send failure is reported in the result
-    and logged, never raised: the alerts are already stored,
-    and failing the timer would not un-store them or retry
-    the send.
+    some of them. Day 4: escalated alerts are appended to
+    that summary, and an escalation-only morning (no new
+    alerts) still sends -- once, because escalation itself
+    is once per day. A send failure is reported in the
+    result and logged, never raised: the alerts are already
+    stored, and failing the timer would not un-store them
+    or retry the send.
     """
-    if summary["alerts_created"] == 0:
+    escalated = summary.get("escalated_alerts") or []
+    if summary["alerts_created"] == 0 and not escalated:
         return {"sent": False, "channel": sender.channel,
                 "reason": "no new alerts this run"}
 
-    order_list = build_order_list(
-        store.list_alerts(check_date), check_date
-    )
-    notification = build_notification(order_list)
+    if summary["alerts_created"]:
+        order_list = build_order_list(
+            store.list_alerts(check_date), check_date
+        )
+        notification = build_notification(order_list)
+        lines = order_list["totals"]["lines"]
+        if escalated:
+            escalation = build_escalation_notification(
+                escalated, check_date.isoformat()
+            )
+            notification = {
+                "subject": notification["subject"]
+                + f"; {len(escalated)} escalated",
+                "text": notification["text"]
+                + "\n\n" + escalation["text"],
+            }
+    else:
+        notification = build_escalation_notification(
+            escalated, check_date.isoformat()
+        )
+        lines = 0
     try:
         sender.send(notification)
     except Exception as exc:
@@ -208,4 +261,5 @@ def notify_after_check(store, summary: dict, check_date,
                 "subject": notification["subject"]}
     return {"sent": True, "channel": sender.channel,
             "subject": notification["subject"],
-            "lines": order_list["totals"]["lines"]}
+            "lines": lines,
+            "escalated": len(escalated)}

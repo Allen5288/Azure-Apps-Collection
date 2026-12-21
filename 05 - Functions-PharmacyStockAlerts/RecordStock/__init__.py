@@ -20,6 +20,12 @@ the record cannot be accepted (bad SKU, negative count,
 missing name). Function auth, like the desk endpoints in the
 finished cases: stock levels are the pharmacy's business,
 not a public feed.
+
+Day 4: a count that puts the line back above its reorder
+point auto-resolves its active alerts (the delivery landed;
+staff should not close alerts by hand for it). The response
+lists the resolved alert ids so the caller can see the
+lifecycle move it caused.
 """
 
 import json
@@ -28,6 +34,7 @@ from datetime import datetime, timezone
 
 import azure.functions as func
 
+from shared.lifecycle import auto_resolve_alerts
 from shared.stock import validate_stock_record
 from shared.store import get_store
 
@@ -52,8 +59,13 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     except ValueError as exc:
         return _error(str(exc), 422)
 
-    stored, created = get_store().upsert_stock(
-        cleaned, datetime.now(timezone.utc)
+    store = get_store()
+    now = datetime.now(timezone.utc)
+    stored, created = store.upsert_stock(cleaned, now)
+    auto_resolved = (
+        auto_resolve_alerts(store, stored["sku"], now)
+        if stored["status"] == "ok"
+        else []
     )
     logging.info(
         "RecordStock: %s %s, %d on hand (reorder at %d)",
@@ -64,7 +76,13 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     )
 
     return func.HttpResponse(
-        json.dumps({"record": stored, "created": created}),
+        json.dumps({
+            "record": stored,
+            "created": created,
+            "auto_resolved_alert_ids": [
+                alert["id"] for alert in auto_resolved
+            ],
+        }),
         status_code=201 if created else 200,
         mimetype="application/json",
     )

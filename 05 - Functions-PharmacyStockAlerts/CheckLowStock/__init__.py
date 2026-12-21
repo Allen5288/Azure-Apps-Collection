@@ -21,6 +21,13 @@ sender seam (shared/notify.py) -- the function log by
 default, a configured https webhook when NOTIFY_CHANNEL says
 so. A re-run that creates no new alerts sends no second
 notification, so staff get one summary per morning.
+
+Day 4 makes the check lifecycle-aware (see
+``run_low_stock_check``): active alerts from earlier days
+suppress re-alerting, resolved lines that drop again raise
+a fresh alert, restocked lines auto-resolve, snoozes wake,
+and unacknowledged or overdue alerts escalate once per day
+-- an escalation-only morning still notifies staff.
 """
 
 import logging
@@ -60,13 +67,25 @@ def main(mytimer: func.TimerRequest) -> None:
         )
     logging.info(
         "CheckLowStock %s: %d lines checked, %d needing order, "
-        "%d alerts created, %d suppressed as same-day duplicates",
+        "%d alerts created, %d suppressed as same-day duplicates, "
+        "%d suppressed by an active earlier alert, "
+        "%d fresh after resolved, %d auto-resolved, %d escalated",
         summary["check_date"],
         summary["lines_checked"],
         summary["lines_needing_order"],
         summary["alerts_created"],
         summary["alerts_suppressed_duplicate"],
+        summary["alerts_suppressed_active"],
+        summary["alerts_fresh_after_resolved"],
+        summary["alerts_auto_resolved"],
+        summary["alerts_escalated"],
     )
+    for alert in summary["escalated_alerts"]:
+        logging.warning(
+            "Escalated: %s (%s) state %s, raised %s, level %d",
+            alert["sku"], alert["name"], alert["state"],
+            alert["check_date"], alert["escalation_level"],
+        )
     logging.info(
         "CheckLowStock notification: sent=%s channel=%s %s",
         notification["sent"],

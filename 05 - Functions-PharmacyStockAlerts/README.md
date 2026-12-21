@@ -51,6 +51,13 @@ OrderList (HTTP trigger, function auth) + staff notification
   │     is sent to staff (log by default, https webhook
   │     when configured); a re-run sends no second copy
   ▼
+AlertAction (HTTP trigger, function auth) -- day 4
+  │  POST /api/AlertAction acknowledge / ordered / snooze /
+  │  resolve / reopen, with actor + audit history. Ordered
+  │  and resolved lines leave the order list and stop
+  │  re-alerting; a restocked line auto-resolves; an alert
+  │  nobody acknowledged overnight escalates once per day
+  ▼
 Morning order, placed per supplier before opening
 ```
 
@@ -186,6 +193,68 @@ variables, never their values. A deployed app that believes
 it notifies staff while quietly logging instead is worse
 than one that fails loudly.
 
+## Alert lifecycle (day 4)
+
+An alert that never changes state keeps asking for the same
+order. `shared/lifecycle.py` is a small state machine over
+the alert record:
+
+```text
+open -> acknowledged -> ordered -> resolved
+  |          |             |
+  +----------+---- snoozed +----> resolved
+  (a snooze wakes back to open on its date;
+   acknowledged -> open is un-acknowledge,
+   ordered -> acknowledged is order cancelled)
+```
+
+`POST /api/AlertAction` (function auth) takes
+`{alert_id, action, actor}` plus `snooze_until` for a
+snooze, `expected_delivery_date` for an order, and an
+optional `note`. Every real transition appends to the
+alert's `history` and stamps its own audit fields
+(`acknowledged_at`/`_by`, `ordered_at`/`_by`,
+`resolved_at`/`_by`), so who did what is part of the
+record. Repeating the action that set the current state is
+an idempotent `200` no-op (`changed: false`) -- a
+double-tap must not error. A jump the machine refuses
+(resolved -> acknowledged, ordered -> open) is a `409`
+carrying the current state and the allowed actions;
+malformed requests are `422`, an unknown alert `404`.
+
+The lifecycle feeds back into the morning check and the
+order list, which is where it earns its keep:
+
+- **Already being handled stops re-alerting.** An active
+  alert from an earlier day (acknowledged, ordered or
+  snoozed) suppresses a fresh alert for that line, counted
+  separately in the run summary as suppressed-active.
+  Ordered/resolved/snoozed-until-later lines also leave
+  `GET /api/OrderList` (counted under `excluded`), so the
+  list never asks for an order twice.
+- **Resolved is terminal, fresh drops are fresh alerts.**
+  If a resolved line is low again the same day, the check
+  raises a new alert with an `-2`/`-3` id suffix; the
+  resolved alert's audit trail is never rewritten.
+- **Restock auto-resolves.** A `RecordStock` count above
+  the reorder point resolves the line's active alerts
+  (actor `system`, ids listed in the response), and the
+  morning check does the same for counts already recorded.
+- **Neglect escalates.** An alert still `open` the next
+  morning, or `ordered` past its expected delivery date,
+  escalates once per day (`escalation_level`,
+  `last_escalated_date` guard) and the escalation is
+  notified even on a morning with no new alerts -- the
+  alert nobody touched is the one staff must hear about.
+- **Snooze is bounded.** `snooze_until` must be a future
+  date within 30 days (supplier closed over Christmas, a
+  line being discontinued); the alert wakes back to `open`
+  in the check on that date.
+
+Both stores gained `get_alert` / `update_alert`. On Cosmos
+the alert id itself carries the SKU, so fetching one alert
+stays a single-partition point read under `/sku`.
+
 ## Failure behaviour
 
 - **Bad JSON** -> 400. **Well-formed JSON, unusable record**
@@ -219,8 +288,18 @@ than one that fails loudly.
 - **Partial notify configuration** -> raises naming the
   variables. No silent log-only fallback once any
   `NOTIFY_*` setting is present.
+- **Illegal lifecycle jump** -> 409 with the current state
+  and allowed actions; nothing is written. Repeating the
+  current state's action -> 200, `changed: false`.
+- **Snooze with no/past/far-future date, action with no
+  actor** -> 422. The audit trail is not optional.
+- **Line already ordered** -> no fresh alert, no order-list
+  line; the run summary counts it as suppressed-active.
+- **Escalation send fails** -> same rule as the morning
+  summary: logged and reported, alerts stay stored, and
+  the once-per-day guard means a re-run does not re-send.
 
-## Honest limits (day 3)
+## Honest limits (day 4)
 
 - **The default notification goes to the log, not to a
   person.** Until `NOTIFY_CHANNEL=webhook` and a real
@@ -230,21 +309,33 @@ than one that fails loudly.
   been sent by this case; the webhook sender is covered by
   local tests through a fake poster.
 - **A failed send is not retried.** One notification per
-  morning is tied to new alerts being raised, so a webhook
-  outage at 07:30 means staff must read the endpoint that
-  day. Day 4's alert lifecycle is where a retry/ack state
-  would belong.
+  morning is tied to new alerts (or a once-per-day
+  escalation) being raised, so a webhook outage at 07:30
+  means staff must read the endpoint that day. The
+  lifecycle records acknowledgement, but it is not a
+  delivery-retry queue.
 - **Supplier grouping is by the recorded string.** The
   filter matches case-insensitively, but "Example
   Wholesaler" and "example wholesaler" recorded on
   different lines form two groups. Consistent supplier
   names are a data-entry discipline this case does not
   enforce.
-- **One alert per line per day cuts both ways.** If a line
-  is restocked and sells through again the same day, the
-  second drop does not raise a fresh alert until tomorrow.
-  Resolving and re-opening alerts within a day is part of
-  the later alert-lifecycle work, not day 2.
+- **Lifecycle writes are last-writer-wins on Cosmos.**
+  `update_alert` upserts without an etag condition, so two
+  staff acting on the same alert in the same second can
+  overwrite each other's history entry. The state machine
+  still refuses illegal jumps from whichever state each
+  writer read; conditional writes are a deployment-hardening
+  step beyond this case's volume.
+- **An acknowledged alert suppresses re-alerting without
+  escalating.** Escalation only watches `open` and overdue
+  `ordered` alerts: a line acknowledged and then forgotten
+  stays quiet. That is the stated trade-off of "someone has
+  seen it"; the audit history shows who acknowledged it.
+- **Actor is a free-text name**, not an authenticated
+  identity: function auth gates the endpoint, but `actor`
+  is whatever the caller claims. Per-staff identity belongs
+  with real deployment auth (day 5 notes it).
 - **Counts are only as fresh as the last post.** There is
   no dispensing-system integration and no expiry-date
   tracking in this case; a line nobody recounts keeps
@@ -296,6 +387,17 @@ curl -X POST http://localhost:7071/api/RecordStock \
 curl "http://localhost:7071/api/OrderList"
 curl "http://localhost:7071/api/OrderList?supplier=Example%20Wholesaler"
 curl "http://localhost:7071/api/OrderList?format=text"
+
+# Act on an alert from the list (acknowledge, then ordered):
+curl -X POST http://localhost:7071/api/AlertAction \
+  -H "Content-Type: application/json" \
+  -d '{"alert_id":"alert-PARA-500-24-2026-12-22",
+       "action":"acknowledge","actor":"Sam"}'
+curl -X POST http://localhost:7071/api/AlertAction \
+  -H "Content-Type: application/json" \
+  -d '{"alert_id":"alert-PARA-500-24-2026-12-22",
+       "action":"ordered","actor":"Sam",
+       "expected_delivery_date":"2026-12-24"}'
 ```
 
 With the example settings as-is (every `NOTIFY_*` value
@@ -333,17 +435,22 @@ python -m pytest tests -q
   duplicate-alert guarantee survive restarts and scale-out;
   partial Cosmos configuration fails loudly instead of
   falling back to memory.
-- **Day 3 (2026-12-21, this commit):** morning order list
+- **Day 3 (2026-12-21):** morning order list
   endpoint (`GET /api/OrderList`, function auth, worst
   first, grouped and filterable by supplier, past days and
   plain-text format) plus a staff notification summary
   built from the day's alerts, sent once per morning
   through a log-by-default sender seam with an https
   webhook channel behind settings.
-- **Day 4:** alert lifecycle -- acknowledge / ordered /
-  resolved states, so a line already on order stops
-  re-alerting, and a resolved line that drops again can
-  raise a fresh alert the same day.
+- **Day 4 (2026-12-22, this commit):** alert lifecycle --
+  acknowledge / ordered / snooze / resolve / reopen via
+  `POST /api/AlertAction`, state-machine guards (409 on
+  illegal jumps, idempotent repeats), audit history, a line
+  already on order stops re-alerting and leaves the order
+  list, a resolved line that drops again raises a fresh
+  `-2` alert the same day, restock auto-resolves, and
+  unacknowledged/overdue alerts escalate once per day with
+  a staff notification.
 - **Day 5:** deployment guide, worked cost at pharmacy
   volume, deploy-time config validation and a pre-deploy
   smoke check, following the pattern of the finished cases.
