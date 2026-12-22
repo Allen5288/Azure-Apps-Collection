@@ -115,7 +115,7 @@ suggested order quantity. Alert ids carry the check date
 (`alert-<SKU>-<date>`), so re-running the morning check creates
 no duplicate alerts.
 
-**Status:** Case 3 of 5 landed 2026-12-21 — morning order list endpoint (GET /api/OrderList, grouped by supplier, worst first) plus a once-per-morning staff notification summary (log by default, https webhook behind settings). Next: alert lifecycle (acknowledge / ordered / resolved).
+**Status:** Case finished 5 of 5 on 2026-12-23 — alert lifecycle (POST /api/AlertAction acknowledge / ordered / snooze / resolve with audit history; ordered lines stop re-alerting, restock auto-resolves, unacknowledged alerts escalate once per day), deployment guide (DEPLOY.md), worked cost at pharmacy volume (~$0.10/month on stated assumptions), deploy-time config validation and a pre-deploy smoke check. No live Azure deploy has been run; DEPLOY.md Step 5 is the live proof.
 
 
 
