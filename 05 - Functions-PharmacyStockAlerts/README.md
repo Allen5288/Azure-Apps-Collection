@@ -141,7 +141,7 @@ honest behaviour for a broken deployment.
 The database and container are expected to exist already,
 created once at deployment time with partition key `/sku`.
 The code does not create them per cold start: provisioning
-is a deployment step (day 5 writes it down), and a typo in
+is a deployment step ([DEPLOY.md](DEPLOY.md) Step 2), and a typo in
 a name should fail, not silently create an empty container
 the morning check then reads as "nothing low".
 
@@ -335,7 +335,7 @@ stays a single-partition point read under `/sku`.
 - **Actor is a free-text name**, not an authenticated
   identity: function auth gates the endpoint, but `actor`
   is whatever the caller claims. Per-staff identity belongs
-  with real deployment auth (day 5 notes it).
+  with real deployment auth (DEPLOY.md Step 3 notes it).
 - **Counts are only as fresh as the last post.** There is
   no dispensing-system integration and no expiry-date
   tracking in this case; a line nobody recounts keeps
@@ -353,7 +353,74 @@ stays a single-partition point read under `/sku`.
   `func start` run is unverified. The container, its
   `/sku` partition key and the app settings (Cosmos and
   notify) still have to be created at deployment time
-  (day 5).
+  ([DEPLOY.md](DEPLOY.md) Steps 2-3).
+
+## Deploying it (2026-12-23 — case finished)
+
+Day 5 closes the case. [DEPLOY.md](DEPLOY.md) is the full
+guide: resources (storage account for the runtime and timer
+state, serverless Cosmos DB with database `pharmacy-stock`
+and container `stock-alerts` partitioned by `/sku`,
+Consumption-plan function app in `australiaeast`), app
+settings, publish, and live verification in order — host
+starts with no in-memory warning, a low test count returns
+`low` immediately, the order list answers empty before the
+timer, the first 07:30 check notifies staff once and lists
+the line, acknowledge/ordered removes it from the list, and
+a restock count auto-resolves it. The morning steps can only
+be proved on the first real morning, so the guide says to
+deploy the day before rather than declaring success on
+publish day.
+
+Two new guards come with it:
+
+- **Deploy-time config validation** (`shared/config.py`).
+  Every setting a deploy needs is checked at once and all
+  problems listed together, naming variables but never secret
+  values. It is stricter than the local fallbacks on purpose:
+  emulator storage, missing or placeholder Cosmos settings, a
+  half-configured notify channel, or a `WEBSITE_TIME_ZONE`
+  other than `Australia/Sydney` fail the check, because in
+  Azure those values mean counts held in process memory, a
+  summary nobody sees, or a 07:30 timer firing in the wrong
+  time zone. `COSMOS_DATABASE` / `COSMOS_CONTAINER` must be
+  set explicitly at deploy even though the runtime defaults
+  them, so the container created and the container read are
+  compared once by a human. Log-only notification is a
+  warning, not a failure: a pharmacy that reads
+  `GET /api/OrderList` every morning may choose it, but not
+  by accident.
+- **Pre-deploy smoke check** (`scripts/smoke_check.py`).
+  Loads `local.settings.json`, runs the config validation,
+  then runs synthetic shelf counts offline through validate
+  → store → morning check → order list → notification
+  (captured by a fake sender, never sent) → acknowledge/
+  ordered → next-morning suppression → restock auto-resolve.
+  It stores nothing real, calls no webhook, and exits
+  non-zero naming the failing check. A settings file copied
+  from the `.example` template and not filled in is expected
+  to fail it.
+
+Worked cost, assumptions stated in DEPLOY.md (600 recorded
+lines, 100 counts a day, 6 days a week, ~3,300 executions
+and ~780 alerts a month; rates and free grants labelled
+assumptions, not quotes): about ten cents a month,
+effectively $0 — there is no per-message charge, because the
+notification is one webhook post per morning. The cost lever
+to watch is the morning check reading the whole shelf and
+the full alert history cross-partition once a day: trivial
+at pharmacy volume, and the first thing to bound if the
+catalogue or history grows by orders of magnitude.
+
+No real Azure deploy has been run for this case, no real
+Cosmos account or webhook has been touched, and the local
+`func start` run is still unverified; the tests and smoke
+check cover the rules offline, and DEPLOY.md Step 5 is the
+live proof. A browser page for staff would still need a
+server-side proxy holding the function key — a key in
+browser code is a published key — and the lifecycle `actor`
+remains free text until real deployment auth names the
+caller.
 
 ## Running it locally
 
@@ -442,7 +509,7 @@ python -m pytest tests -q
   built from the day's alerts, sent once per morning
   through a log-by-default sender seam with an https
   webhook channel behind settings.
-- **Day 4 (2026-12-22, this commit):** alert lifecycle --
+- **Day 4 (2026-12-22):** alert lifecycle --
   acknowledge / ordered / snooze / resolve / reopen via
   `POST /api/AlertAction`, state-machine guards (409 on
   illegal jumps, idempotent repeats), audit history, a line
@@ -451,10 +518,13 @@ python -m pytest tests -q
   `-2` alert the same day, restock auto-resolves, and
   unacknowledged/overdue alerts escalate once per day with
   a staff notification.
-- **Day 5:** deployment guide, worked cost at pharmacy
-  volume, deploy-time config validation and a pre-deploy
-  smoke check, following the pattern of the finished cases.
-  **Case finished 5 of 5.**
+- **Day 5 (2026-12-23, this commit):** deployment guide
+  ([DEPLOY.md](DEPLOY.md)), worked cost (consumption
+  functions + serverless Cosmos at pharmacy volume, ~$0.10/
+  month on stated assumptions), deploy-time config
+  validation (`shared/config.py`) and a pre-deploy smoke
+  check (`scripts/smoke_check.py`). **Case finished 5 of
+  5.**
 
 ## Notes
 
