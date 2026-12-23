@@ -1,0 +1,1 @@
+{"bindings":[{"authLevel":"function","direction":"in","methods":["post"],"name":"req","type":"httpTrigger"},{"direction":"out","name":"$return","type":"http"}],"scriptFile":"__init__.py"}
