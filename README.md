@@ -122,6 +122,18 @@ no duplicate alerts.
 
 [📖 View Project Details](./05%20-%20Functions-PharmacyStockAlerts/README.md)
 
+### 06 - Functions-BakeryWholesaleOrders
+
+**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger), Cosmos DB (from day 2)
+
+**Architecture:** Wholesale order cutoff and bake sheet for a Sydney bakery
+
+Cafes order bread and pastries for tomorrow morning, and the whole business runs on one deadline: orders close at 14:00 Sydney time on the last baking day before delivery. The bakery does not bake on Sunday, so Monday's cutoff is Saturday 14:00. `SubmitOrder` validates and prices each cafe order — pack sizes, the $40 wholesale minimum, delivery suburbs and runs, GST-inclusive totals in integer cents — and a 15:00 timer trigger (`BakeSheet`, Monday to Saturday) turns the day's orders into a bake list per product and a packing list per delivery run.
+
+**Status:** Case started 2026-12-24 (1 of 5) — scaffold, catalogue, order rules with the Sunday-skipping cutoff walk, in-memory idempotent store, `SubmitOrder` + `BakeSheet`, tests. Next: Cosmos DB persistence (partition `/delivery_date`) and an order lookup endpoint. No live Azure deploy has been run yet.
+
+[📖 View Project Details](./06%20-%20Functions-BakeryWholesaleOrders/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
@@ -180,7 +192,7 @@ Through these projects, you will learn:
 
 ## 📈 Future Projects
 
-- The pharmacy stock alerts case (05) started 2026-12-19 — a timer-triggered morning low-stock check with idempotent alert records, after the patient intake queue case (04) finished 2026-12-18.
+- The bakery wholesale orders case (06) started 2026-12-24 — a 14:00 order cutoff and bake sheet for a Sydney wholesale bakery, after the pharmacy stock alerts case (05) finished 2026-12-23.
 - More Azure deployment examples and patterns to follow — this collection grows alongside the AWS collection
 
 ## 🤝 Contributing
