@@ -5,6 +5,11 @@ business rule, store it idempotently, answer 201 (or 200 for a safe
 retry of the same order). Rejections carry a stable ``code`` plus the
 details a cafe needs to fix the order, such as the earliest delivery
 date still open after a missed cutoff.
+
+Storage comes from ``shared.store.get_store``: Cosmos DB when the
+COSMOS_* settings are present, in-memory for local runs, and a loud
+startup error when the settings are partial -- never a silent
+fallback that would lose orders on restart.
 """
 
 import json
@@ -13,7 +18,7 @@ import logging
 import azure.functions as func
 
 from shared.orders import OrderError, validate_order
-from shared.store import STORE, IdempotencyConflict
+from shared.store import IdempotencyConflict, get_store
 
 
 def _json_response(body, status):
@@ -30,7 +35,7 @@ def main(req):
 
     try:
         order = validate_order(payload)
-        stored, created = STORE.save_if_absent(order)
+        stored, created = get_store().save_if_absent(order)
     except OrderError as err:
         return _json_response(
             {"error": {"code": err.code, "message": err.message, **err.details}}, err.status)
