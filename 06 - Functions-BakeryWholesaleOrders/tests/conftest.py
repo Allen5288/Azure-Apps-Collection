@@ -30,8 +30,10 @@ if "azure.functions" not in sys.modules:
                 return (self._body or "").encode()
 
         class HttpRequest:
-            def __init__(self, body=None):
+            def __init__(self, body=None, params=None, route_params=None):
                 self._body = body
+                self.params = params or {}
+                self.route_params = route_params or {}
 
             def get_json(self):
                 return json.loads(self._body)

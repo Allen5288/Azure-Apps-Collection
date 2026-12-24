@@ -1,4 +1,4 @@
-"""The two function wrappers, with the clock and store pinned down.
+"""The function wrappers, with the clock and store pinned down.
 
 SubmitOrder validates against the real Sydney clock, so these tests
 pick a delivery date a few days out from today and skip the Sunday /
@@ -12,6 +12,7 @@ import azure.functions as func
 import pytest
 
 import BakeSheet
+import GetOrder
 import SubmitOrder
 from shared.orders import SYDNEY, earliest_delivery
 from shared.store import InMemoryStore
@@ -20,8 +21,8 @@ from shared.store import InMemoryStore
 @pytest.fixture(autouse=True)
 def fresh_store(monkeypatch):
     store = InMemoryStore()
-    monkeypatch.setattr(SubmitOrder, "STORE", store)
-    monkeypatch.setattr(BakeSheet, "STORE", store)
+    for module in (SubmitOrder, BakeSheet, GetOrder):
+        monkeypatch.setattr(module, "get_store", lambda: store)
     return store
 
 
@@ -93,3 +94,34 @@ def test_bake_sheet_timer_returns_sheet_for_stored_orders(fresh_store):
     sheet = BakeSheet.main(timer=None)
     assert sheet["order_count"] == 1
     assert sheet["bake_list"][0]["sku"] == "SD-800"
+
+
+def test_get_order_round_trip_and_not_found():
+    created = SubmitOrder.main(request(valid_payload()))
+    order = json.loads(created.get_body())
+
+    found = GetOrder.main(func.HttpRequest(
+        params={"delivery_date": order["delivery_date"]},
+        route_params={"id": order["id"]}))
+    assert found.status_code == 200
+    assert json.loads(found.get_body())["id"] == order["id"]
+
+    # The delivery date is part of the lookup (it is the Cosmos
+    # partition value), so a wrong date is a plain not-found.
+    wrong_day = GetOrder.main(func.HttpRequest(
+        params={"delivery_date": "2027-01-04"},
+        route_params={"id": order["id"]}))
+    assert wrong_day.status_code == 404
+    assert json.loads(wrong_day.get_body())["error"]["code"] == "order_not_found"
+
+
+def test_get_order_requires_a_valid_delivery_date():
+    missing = GetOrder.main(func.HttpRequest(route_params={"id": "ord-x"}))
+    assert missing.status_code == 400
+    assert json.loads(missing.get_body())["error"]["code"] == "missing_delivery_date"
+
+    bad = GetOrder.main(func.HttpRequest(
+        params={"delivery_date": "next Tuesday"},
+        route_params={"id": "ord-x"}))
+    assert bad.status_code == 400
+    assert json.loads(bad.get_body())["error"]["code"] == "bad_delivery_date"
