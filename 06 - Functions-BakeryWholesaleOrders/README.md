@@ -1,6 +1,6 @@
 # 06 - Functions-BakeryWholesaleOrders
 
-**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger), Cosmos DB (from day 2)
+**Technology Stack:** Python, Azure Functions (HTTP + Timer Trigger), Cosmos DB
 
 **Architecture:** Wholesale order cutoff and bake sheet for a Sydney bakery
 
@@ -22,6 +22,9 @@ This case builds the order desk for that deadline:
   hour after cutoff, aggregates the delivery day into a bake list
   (total quantity per product) and a packing list (orders grouped by
   delivery run). Run on Saturday, it builds Monday's sheet.
+- `GetOrder` (`GET /api/Order/{id}?delivery_date=YYYY-MM-DD`,
+  function auth) — a cafe reads its confirmation back by order id
+  and delivery date together.
 
 ## Day 1 of 5 — scaffold, order rules, bake sheet (2026-12-24)
 
@@ -96,14 +99,86 @@ real deploy.
 - The bake sheet is logged as JSON only. Sending it to the bakers is
   day 3.
 
+## Day 2 of 5 — Cosmos DB persistence and order lookup (2026-12-25)
+
+Orders now survive a host restart. `shared/store.py` keeps the
+day-1 interface (`save_if_absent`, `list_for_date`, plus
+`get_order` for the lookup) and gains a Cosmos DB implementation
+behind it; the order rules, the bake sheet and the HTTP status
+codes did not change.
+
+**Partition key: `/delivery_date`.** The bake sheet is the query
+that matters — every confirmed order for one delivery day, read
+once at 15:00 — so partitioning by delivery date makes it a
+single-partition query, and the day's writes land in that same
+partition. Partitioning by cafe would scatter one day's bake
+sheet across every cafe partition, and there is no stable cafe id
+yet (`cafe_name` is free text). One partition per delivery day
+holds dozens of orders, so there is no hot-partition risk at
+bakery volume. The partition key cannot be changed after the
+container is created, which is why the choice is documented in
+`shared/store.py` rather than left implicit.
+
+Two consequences are handled explicitly:
+
+- **Lookup needs the date.** `GET /api/Order/{id}` takes
+  `delivery_date` as well, because id plus partition value is a
+  point read — the cheapest read Cosmos offers — while the id
+  alone would scan every day. Both values are on the confirmation
+  the cafe already received. A wrong date is a plain 404.
+- **Idempotency is checked before create.** The order id is
+  derived from the idempotency key, but Cosmos only enforces id
+  uniqueness within a partition, so a key reused for a different
+  delivery date would land in a different partition and slip
+  past `create_item`. `save_if_absent` therefore queries by id
+  first (one small cross-partition query per submission, fine at
+  bakery volume) and still uses `create_item` as the race guard:
+  two instances submitting the same order at once cannot both
+  create it, and the loser answers as a duplicate retry — or a
+  409 conflict if the contents differ, exactly as on day 1.
+
+**Configuration is all-or-nothing.** Set all four of
+`COSMOS_ENDPOINT`, `COSMOS_KEY`, `COSMOS_DATABASE` and
+`COSMOS_CONTAINER` (app settings in Azure, `local.settings.json`
+locally — see `local.settings.example.json`) and orders go to
+Cosmos DB. Set none of them and the in-memory store runs, with a
+warning, for local runs and tests. Set only some — an endpoint
+without a key, database or container — and startup fails loudly
+naming the missing variables. There is no silent fallback to
+memory: a deployed app quietly holding orders in process memory
+looks healthy while losing them on every restart.
+
+The database and container are expected to exist already,
+created once at deployment time with partition key
+`/delivery_date`; the code does not create them per cold start,
+so a typo in a name fails instead of silently creating an empty
+container. `azure-cosmos` is pinned in `requirements.txt` and
+imported lazily, so local runs and tests never load it.
+
+### Honest limits on day 2
+
+- No live Azure deploy has been run for this case, and no real
+  Cosmos DB account has been touched: the Cosmos store is proven
+  against a fake container in `tests/test_store.py` (duplicate
+  and conflict handling, the create race, single-partition
+  bake-sheet reads, partial-config failures). Day 5 is the live
+  proof, including the timer timezone setting.
+- The key is a plain app setting for now. Managed identity
+  instead of a stored key is a deployment decision for day 5.
+- The catalogue, prices and delivery suburbs are still fixed in
+  code, and the bake sheet is still logged as JSON only (day 3
+  sends it to the bakers).
+
+
 ## Build plan
 
 - **Day 1 (done):** scaffold, catalogue, order validation and
   pricing, in-memory idempotent store, `SubmitOrder` + `BakeSheet`,
   tests.
-- **Day 2:** Cosmos DB persistence behind `shared/store.py`
+- **Day 2 (done):** Cosmos DB persistence behind `shared/store.py`
   (partition `/delivery_date`, so the bake sheet reads one partition),
-  plus `GET /api/Order/{id}` for a cafe checking its confirmation.
+  all-or-nothing configuration, plus `GET /api/Order/{id}` for a
+  cafe checking its confirmation.
 - **Day 3:** send the bake sheet to the bakers (webhook / email) and
   a cutoff reminder to cafes that ordered last week but not today.
 - **Day 4:** order changes and cancellation before cutoff, with the
