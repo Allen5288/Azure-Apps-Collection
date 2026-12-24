@@ -4,6 +4,8 @@
 #
 # azure-functions 2.x needs Python 3.13+; this case runs on Python
 # 3.12 (Functions v4, same as the finished cases), so the 1.x line is
-# the latest that applies. Cosmos DB arrives on day 2 behind
-# shared/store.py and will add azure-cosmos here then.
+# the latest that applies. azure-cosmos arrived on day 2 with the
+# Cosmos DB persistence swap behind shared/store.py; it is imported
+# lazily, so local runs without Cosmos settings never load it.
 azure-functions==1.26.0
+azure-cosmos==4.7.0
