@@ -135,17 +135,17 @@ Monday's cutoff is Saturday 14:00. `SubmitOrder` validates and prices
 each cafe order — pack sizes, the $40 wholesale minimum, delivery
 suburbs and runs, GST-inclusive totals in integer cents — and a 15:00
 timer trigger (`BakeSheet`, Monday to Saturday) turns the day's orders
-into a bake list per product and a packing list per delivery run.
+into a bake list per product and a packing list per delivery run and sends it to the bakers. A 12:00 timer (`CutoffReminder`) reminds cafes that ordered for the same delivery day last week but have not ordered yet.
 Orders persist in Cosmos DB partitioned by `/delivery_date`, so the
-bake sheet reads one partition, and `GET /api/Order/{id}` lets a cafe
+bake sheet and the reminder comparison each read one partition, and `GET /api/Order/{id}` lets a cafe
 check its confirmation.
 
-**Status:** In progress (2 of 5) — day 1 scaffold, catalogue, order
+**Status:** In progress (3 of 5) — day 1 scaffold, catalogue, order
 rules with the Sunday-skipping cutoff walk, `SubmitOrder` +
 `BakeSheet`; day 2 Cosmos DB persistence behind the store interface 
 (all-or-nothing configuration, no silent in-memory fallback) and the
-order lookup endpoint. Next: send the bake sheet to the bakers and a
-cutoff reminder to cafes. No live Azure deploy has been run yet.
+order lookup endpoint; day 3 bake sheet sent to the bakers and a cutoff reminder to last week's cafes, through a log-by-default sender seam (https webhook when configured) with send-once claims in the store so a timer re-run cannot send twice. Next: order changes and cancellation before cutoff.
+No live Azure deploy has been run yet, and no real message has been sent.
 
 [📖 View Project Details](./06%20-%20Functions-BakeryWholesaleOrders/README.md)
 
