@@ -1,17 +1,27 @@
-"""Timer trigger, 15:00 Sydney Mon-Sat -- build tomorrow's bake sheet.
+"""Timer trigger, 15:00 Sydney Mon-Sat -- bake sheet to the bakers.
 
 Runs an hour after the 14:00 cutoff so late-but-legal orders are in.
 On Saturday it builds Monday's sheet (no Sunday bake or delivery);
-every other day it builds tomorrow's. The sheet is logged as JSON;
-day 3 sends it to the bakers. Orders come from
+every other day it builds tomorrow's. Orders come from
 ``shared.store.get_store`` -- Cosmos DB in Azure, where listing one
 delivery date reads a single partition, and in-memory locally.
+
+Day 3 sends the sheet instead of only logging it: through
+``shared.notify.get_sender`` (log by default, an https webhook
+when NOTIFY_* settings say so), claimed in the store first so a
+timer re-run cannot send the bakers the same sheet twice. The
+sheet is still logged as JSON, and the returned sheet carries
+the notification result -- a failed send is logged as an error
+there, not raised, because the orders are already stored and
+failing the timer would neither un-store them nor retry the
+send (see ``shared/notify.py``).
 """
 
 import json
 import logging
 from datetime import timedelta
 
+from shared.notify import get_sender, send_bake_sheet
 from shared.orders import build_bake_sheet, earliest_delivery, now_sydney
 from shared.store import get_store
 
@@ -31,6 +41,9 @@ def next_delivery_date(now):
 def main(timer):
     now = now_sydney()
     delivery = next_delivery_date(now)
-    sheet = build_bake_sheet(get_store().list_for_date(delivery.isoformat()), delivery)
+    store = get_store()
+    sheet = build_bake_sheet(
+        store.list_for_date(delivery.isoformat()), delivery)
     logging.info("Bake sheet for %s: %s", delivery.isoformat(), json.dumps(sheet))
+    sheet["notification"] = send_bake_sheet(store, get_sender(), sheet)
     return sheet
