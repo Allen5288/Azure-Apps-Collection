@@ -1,1 +1,1 @@
-{"IsEncrypted":false,"Values":{"AzureWebJobsStorage":"UseDevelopmentStorage=true","FUNCTIONS_WORKER_RUNTIME":"python","WEBSITE_TIME_ZONE":"Australia/Sydney","COSMOS_ENDPOINT":"","COSMOS_KEY":"","COSMOS_DATABASE":"","COSMOS_CONTAINER":""}}
+{"IsEncrypted":false,"Values":{"AzureWebJobsStorage":"UseDevelopmentStorage=true","FUNCTIONS_WORKER_RUNTIME":"python","WEBSITE_TIME_ZONE":"Australia/Sydney","COSMOS_ENDPOINT":"","COSMOS_KEY":"","COSMOS_DATABASE":"","COSMOS_CONTAINER":"","NOTIFY_CHANNEL":"","NOTIFY_WEBHOOK_URL":""}}

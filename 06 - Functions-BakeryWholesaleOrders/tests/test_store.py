@@ -1,4 +1,5 @@
-"""Day-2 storage: Cosmos DB behind the day-1 store interface.
+"""Day-2 storage (plus day-3 notification claims): Cosmos DB
+behind the day-1 store interface.
 
 No live Azure and no azure-cosmos install: a fake container stands
 in for the SDK's ContainerProxy, honouring the two behaviours the
@@ -250,3 +251,24 @@ def test_full_settings_build_a_cosmos_store_without_the_sdk():
         "database": "bakery-orders",
         "container": "orders",
     }
+
+
+# --- day 3: notification claims, same contract both stores ----------
+
+def test_claim_notification_only_first_claim_wins(cosmos):
+    store, container = cosmos
+    assert store.claim_notification(
+        "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is True
+    assert store.claim_notification(
+        "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is False
+    # The marker sits in the delivery date's partition and order
+    # queries never see it.
+    marker = container.documents[("2026-12-28", "bake-sheet:2026-12-28")]
+    assert marker["type"] == "notification"
+    assert store.list_for_date("2026-12-28") == []
+
+    memory = InMemoryStore()
+    assert memory.claim_notification(
+        "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is True
+    assert memory.claim_notification(
+        "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is False

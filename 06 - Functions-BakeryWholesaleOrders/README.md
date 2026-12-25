@@ -21,7 +21,12 @@ This case builds the order desk for that deadline:
 - `BakeSheet` (timer trigger, 15:00 Sydney, Monday to Saturday) — an
   hour after cutoff, aggregates the delivery day into a bake list
   (total quantity per product) and a packing list (orders grouped by
-  delivery run). Run on Saturday, it builds Monday's sheet.
+  delivery run), and sends it to the bakers. Run on Saturday, it
+  builds Monday's sheet.
+- `CutoffReminder` (timer trigger, 12:00 Sydney, Monday to
+  Saturday) — two hours before cutoff, reminds cafes that ordered
+  for the same delivery day last week but have not ordered for the
+  upcoming delivery yet.
 - `GetOrder` (`GET /api/Order/{id}?delivery_date=YYYY-MM-DD`,
   function auth) — a cafe reads its confirmation back by order id
   and delivery date together.
@@ -169,6 +174,86 @@ imported lazily, so local runs and tests never load it.
   code, and the bake sheet is still logged as JSON only (day 3
   sends it to the bakers).
 
+## Day 3 of 5 — bake sheet to the bakers, cutoff reminders (2026-12-26)
+
+The bake sheet was a JSON log line, which only helps whoever reads
+function logs. Now it is pushed to humans, and so is the one
+reminder that can still change an outcome:
+
+- **15:00, `BakeSheet` sends the sheet.** Plain text — bake list
+  first (what to make tonight), then the packing list by delivery
+  run — because plain text survives a chat webhook, an email and a
+  printed page taped to the oven. An empty day still sends: "no
+  orders" from the system is information, while silence could just
+  mean the timer died.
+- **12:00, `CutoffReminder` nudges last week's cafes.** A cafe
+  that ordered for the same delivery day last week but has no
+  confirmed order for the upcoming delivery gets one reminder,
+  two hours before the 14:00 cutoff, while it can still act. On
+  Saturday the upcoming delivery is Monday, so the comparison is
+  last Monday's orders — both reads are single-partition
+  (`list_for_date` on the delivery date and on delivery minus
+  seven days), which is the day-2 partition choice paying off
+  again. A late or hand-run timer sends nothing: on Sunday, or
+  once the cutoff is not later today, the run reports why it
+  skipped instead of reminding a cafe about a deadline it can no
+  longer meet.
+
+**The sender is a seam, log by default.** `shared/notify.py`
+follows the pattern from the earlier cases: with no `NOTIFY_*`
+settings (or `NOTIFY_CHANNEL=log`) messages go to the function log
+and nothing leaves the app; `NOTIFY_CHANNEL=webhook` plus
+`NOTIFY_WEBHOOK_URL` posts `{kind, to, subject, text}` as JSON to
+an https webhook the bakery already uses (`to` is the cafe's
+contact email for a reminder, `null` for the bakers' sheet, so
+the receiving end can route it). Partial or unknown settings —
+webhook with no URL, a URL with no channel, an unknown channel —
+fail loudly naming the variables, never their values, instead of
+quietly falling back to the log. There is no email provider wired
+up: which provider, and whose domain sends the mail, is a
+deployment decision for day 5, not something to fake here.
+
+**Sends are claimed before they are sent.** Each message has a
+deterministic id (`bake-sheet:<delivery date>`,
+`cutoff-reminder:<delivery date>:<cafe>`) and
+`store.claim_notification` records it first — in Cosmos, a marker
+document with `type="notification"` in the delivery date's
+partition, so order queries never see it and `create_item` is the
+race guard between instances, exactly as for orders. A timer
+re-run or a second instance therefore cannot send the bakers the
+same sheet twice (baking double is the expensive failure here).
+The honest trade-off: if the send itself then fails, the claim
+stands and a re-run will not retry it. The failure is logged as
+an error and reported in the result, never swallowed — at bakery
+volume, one missed message a human can see in the log beats a
+duplicate sheet.
+
+Cafe identity for reminders is the cafe name, case-insensitively,
+with the reminder addressed to the contact email on the cafe's
+most recent last-week order. There is no cafe id or account yet
+(the same free-text limit day 2 noted for partitioning), so a
+renamed cafe looks new and two cafes sharing a name look like
+one. Cancelled orders count for neither side of the comparison;
+cancellation itself is day 4, and the status filter is in place
+so the rule is right when it lands.
+
+### Honest limits on day 3
+
+- No live Azure deploy has been run for this case, and no real
+  message has been sent anywhere: the webhook sender is proven
+  against an injected poster, the reminder and claim rules
+  against the in-memory store and the fake Cosmos container.
+  Day 5 is the live proof, including both timers' timezone
+  setting.
+- The default channel is the log. Until `NOTIFY_*` settings
+  point at a real webhook (or day 5 wires an email provider),
+  the bakers still get nothing outside the function log — on
+  purpose, so a fresh deployment cannot message anyone by
+  accident.
+- A failed send is not retried (claim-first, above). There is
+  no outbox or queue yet; if the bakery outgrows "check the
+  log", that is the next design step, not a silent retry loop.
+
 
 ## Build plan
 
@@ -179,8 +264,10 @@ imported lazily, so local runs and tests never load it.
   (partition `/delivery_date`, so the bake sheet reads one partition),
   all-or-nothing configuration, plus `GET /api/Order/{id}` for a
   cafe checking its confirmation.
-- **Day 3:** send the bake sheet to the bakers (webhook / email) and
-  a cutoff reminder to cafes that ordered last week but not today.
+- **Day 3 (done):** bake sheet sent to the bakers at 15:00 and a
+  12:00 cutoff reminder to cafes that ordered last week but not
+  today, through a log-by-default sender seam with send-once
+  claims in the store.
 - **Day 4:** order changes and cancellation before cutoff, with the
   same cutoff walk deciding what is still changeable; late-order
   handling after cutoff.
