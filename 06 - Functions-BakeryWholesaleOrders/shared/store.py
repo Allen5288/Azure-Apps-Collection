@@ -40,6 +40,15 @@ create it -- the loser gets a 409, point-reads the winner,
 and answers as a duplicate retry (or a conflict, if the
 contents differ), exactly as day 1 did in memory.
 
+Day 3 adds ``claim_notification``: before the bake sheet or a
+cutoff reminder is sent, the sender claims a deterministic
+notification id here. The marker document lives in the same
+container, in the delivery date's partition, with
+``type="notification"`` so order queries never see it; a
+duplicate create (409) means another run already sent it.
+Claiming before sending is what makes a timer re-run safe --
+see ``shared/notify.py`` for the trade-off when a send fails.
+
 Configuration is all-or-nothing. With no Cosmos settings at
 all the in-memory store is used, with a loud warning, for
 local runs and tests. With *some* Cosmos settings present
@@ -96,6 +105,7 @@ class InMemoryStore:
 
     def __init__(self):
         self._by_key = {}
+        self._notifications = set()
         self._lock = threading.Lock()
 
     def save_if_absent(self, order):
@@ -121,6 +131,20 @@ class InMemoryStore:
                       if o["delivery_date"] == delivery_date]
         orders.sort(key=lambda o: (o["cafe_name"], o["id"]))
         return orders
+
+    def claim_notification(self, notification_id, delivery_date,
+                           kind, recipient):
+        """Claim one notification send; True only for the first claim.
+
+        The id is deterministic per message (see
+        ``shared/notify.py``), so a timer re-run claiming the
+        same id gets False and sends nothing twice.
+        """
+        with self._lock:
+            if notification_id in self._notifications:
+                return False
+            self._notifications.add(notification_id)
+            return True
 
     def get_order(self, order_id, delivery_date):
         """One order by id and delivery date, or None.
@@ -230,6 +254,31 @@ class CosmosOrderStore:
     def get_order(self, order_id, delivery_date):
         """Point-read one order; 404 (or a wrong date) is None."""
         return self._read(order_id, delivery_date)
+
+    def claim_notification(self, notification_id, delivery_date,
+                           kind, recipient):
+        """Claim one notification send; True only for the first claim.
+
+        The marker is a document in the delivery date's
+        partition with ``type="notification"``, so order
+        queries (which filter on ``type="order"``) never see
+        it, and ``create_item`` is the race guard exactly as
+        it is for orders: two instances claiming at once
+        cannot both win, the loser gets 409 and sends nothing.
+        """
+        try:
+            self._container.create_item({
+                "id": notification_id,
+                "type": "notification",
+                "delivery_date": delivery_date,
+                "kind": kind,
+                "recipient": recipient,
+            })
+        except Exception as exc:  # CosmosResourceExistsError
+            if getattr(exc, "status_code", None) == 409:
+                return False
+            raise
+        return True
 
 
 def cosmos_settings(env=None):
