@@ -12,8 +12,10 @@ import azure.functions as func
 import pytest
 
 import BakeSheet
+import CutoffReminder
 import GetOrder
 import SubmitOrder
+from shared.notify import LogNotificationSender
 from shared.orders import SYDNEY, earliest_delivery
 from shared.store import InMemoryStore
 
@@ -21,8 +23,11 @@ from shared.store import InMemoryStore
 @pytest.fixture(autouse=True)
 def fresh_store(monkeypatch):
     store = InMemoryStore()
-    for module in (SubmitOrder, BakeSheet, GetOrder):
+    for module in (SubmitOrder, BakeSheet, GetOrder, CutoffReminder):
         monkeypatch.setattr(module, "get_store", lambda: store)
+    # Sends go to the log sender in tests: no network, ever.
+    for module in (BakeSheet, CutoffReminder):
+        monkeypatch.setattr(module, "get_sender", LogNotificationSender)
     return store
 
 
@@ -94,6 +99,22 @@ def test_bake_sheet_timer_returns_sheet_for_stored_orders(fresh_store):
     sheet = BakeSheet.main(timer=None)
     assert sheet["order_count"] == 1
     assert sheet["bake_list"][0]["sku"] == "SD-800"
+    # Day 3: the sheet is sent (to the log sender here), and a
+    # timer re-run claims nothing twice.
+    assert sheet["notification"]["sent"] is True
+    assert sheet["notification"]["channel"] == "log"
+    rerun = BakeSheet.main(timer=None)
+    assert rerun["notification"]["sent"] is False
+    assert rerun["notification"]["reason"] == "already sent"
+
+
+def test_cutoff_reminder_timer_returns_a_summary(fresh_store):
+    # Empty store: nobody to remind, whatever day the tests run.
+    # The reminder rules themselves are pinned with fixed clocks
+    # in test_notify.py.
+    summary = CutoffReminder.main(timer=None)
+    assert summary["delivery_date"]
+    assert summary["reminded"] == []
 
 
 def test_get_order_round_trip_and_not_found():
