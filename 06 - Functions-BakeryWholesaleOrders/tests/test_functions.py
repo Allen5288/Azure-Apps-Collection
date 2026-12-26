@@ -12,6 +12,7 @@ import azure.functions as func
 import pytest
 
 import BakeSheet
+import ChangeOrder
 import CutoffReminder
 import GetOrder
 import SubmitOrder
@@ -23,7 +24,8 @@ from shared.store import InMemoryStore
 @pytest.fixture(autouse=True)
 def fresh_store(monkeypatch):
     store = InMemoryStore()
-    for module in (SubmitOrder, BakeSheet, GetOrder, CutoffReminder):
+    for module in (SubmitOrder, BakeSheet, GetOrder, CutoffReminder,
+                   ChangeOrder):
         monkeypatch.setattr(module, "get_store", lambda: store)
     # Sends go to the log sender in tests: no network, ever.
     for module in (BakeSheet, CutoffReminder):
@@ -146,3 +148,76 @@ def test_get_order_requires_a_valid_delivery_date():
         route_params={"id": "ord-x"}))
     assert bad.status_code == 400
     assert json.loads(bad.get_body())["error"]["code"] == "bad_delivery_date"
+
+
+def change_request(order, payload, method="PATCH", delivery_date=None):
+    return func.HttpRequest(
+        body=json.dumps(payload),
+        params={"delivery_date": delivery_date or order["delivery_date"]},
+        route_params={"id": order["id"]}, method=method)
+
+
+def test_change_order_amend_then_cancel():
+    created = SubmitOrder.main(request(valid_payload()))
+    order = json.loads(created.get_body())
+
+    amended = ChangeOrder.main(change_request(order, {
+        "contact_email": "orders@cornercup.example",
+        "items": [{"sku": "SD-800", "quantity": 16}]}))
+    assert amended.status_code == 200
+    body = json.loads(amended.get_body())
+    assert body["changed"] is True and body["version"] == 2
+    assert body["total_cents"] == 12480  # free delivery at $120+
+
+    # Repeating the same change is a safe no-op.
+    repeat = ChangeOrder.main(change_request(order, {
+        "contact_email": "orders@cornercup.example",
+        "items": [{"sku": "SD-800", "quantity": 16}]}))
+    assert json.loads(repeat.get_body())["changed"] is False
+
+    cancelled = ChangeOrder.main(change_request(
+        order, {"contact_email": "orders@cornercup.example"},
+        method="DELETE"))
+    assert cancelled.status_code == 200
+    body = json.loads(cancelled.get_body())
+    assert body["status"] == "cancelled" and body["changed"] is True
+
+    again = ChangeOrder.main(change_request(
+        order, {"contact_email": "orders@cornercup.example"},
+        method="DELETE"))
+    assert again.status_code == 200
+    assert json.loads(again.get_body())["changed"] is False
+
+
+def test_change_order_needs_the_confirmation_email():
+    created = SubmitOrder.main(request(valid_payload()))
+    order = json.loads(created.get_body())
+    wrong = ChangeOrder.main(change_request(order, {
+        "contact_email": "someone-else@example.com",
+        "items": [{"sku": "SD-800", "quantity": 16}]}))
+    assert wrong.status_code == 403
+    assert json.loads(wrong.get_body())["error"]["code"] == "email_mismatch"
+    missing = ChangeOrder.main(change_request(
+        order, {"items": [{"sku": "SD-800", "quantity": 16}]}))
+    assert missing.status_code == 403
+
+
+def test_change_order_not_found_and_bad_requests():
+    created = SubmitOrder.main(request(valid_payload()))
+    order = json.loads(created.get_body())
+    payload = {"contact_email": "orders@cornercup.example", "notes": "Hi"}
+
+    wrong_day = ChangeOrder.main(
+        change_request(order, payload, delivery_date="2027-01-04"))
+    assert wrong_day.status_code == 404
+
+    no_date = ChangeOrder.main(func.HttpRequest(
+        body=json.dumps(payload), route_params={"id": order["id"]},
+        method="PATCH"))
+    assert no_date.status_code == 400
+    assert json.loads(no_date.get_body())["error"]["code"] == "missing_delivery_date"
+
+    bad_json = ChangeOrder.main(func.HttpRequest(
+        body="not json", params={"delivery_date": order["delivery_date"]},
+        route_params={"id": order["id"]}, method="DELETE"))
+    assert bad_json.status_code == 400
