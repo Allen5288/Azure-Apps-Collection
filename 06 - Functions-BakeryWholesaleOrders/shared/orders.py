@@ -11,6 +11,12 @@ before delivery. The bakery does not bake on Sunday, which makes
 Monday the interesting case: Monday's cutoff is Saturday 14:00, not
 Sunday. ``cutoff_for`` walks backwards over Sundays to find it, and
 the same walk gives the earliest delivery a late cafe can still get.
+
+Day 4 reuses that walk for changes: an order can be amended or
+cancelled only while its cutoff is still ahead, because after
+14:00 the bake is planned and the 15:00 sheet has gone to the
+bakers. A cafe that misses the cutoff for a new order can opt in
+to the earliest delivery still open instead of being turned away.
 """
 
 import hashlib
@@ -100,12 +106,30 @@ def _parse_delivery_date(payload, now):
                          f"Orders open {MAX_DAYS_AHEAD} days ahead at most.",
                          {"field": "delivery_date"})
     if now >= cutoff_for(delivery):
+        # Late-order handling: a cafe that says so up front can
+        # roll to the earliest delivery still open rather than
+        # lose the order entirely. Without the opt-in the order
+        # is rejected as before -- silently moving a delivery
+        # day would leave a cafe expecting bread that is not
+        # coming tomorrow. Only a missed cutoff rolls; a Sunday
+        # or too-far-ahead date is a different mistake and is
+        # still rejected above.
+        accept = payload.get("accept_earliest_delivery", False)
+        if accept is True:
+            return earliest_delivery(now), delivery
+        if accept is not False:
+            raise OrderError(
+                422, "bad_field",
+                "accept_earliest_delivery must be true or false.",
+                {"field": "accept_earliest_delivery"})
         raise OrderError(
             422, "cutoff_passed",
             f"Orders for {delivery.isoformat()} closed at "
-            f"{cutoff_for(delivery).strftime('%a %d %b %H:%M')} Sydney time.",
+            f"{cutoff_for(delivery).strftime('%a %d %b %H:%M')} Sydney time. "
+            "Resend with accept_earliest_delivery to take the "
+            "earliest delivery still open instead.",
             {"earliest_delivery_date": earliest_delivery(now).isoformat()})
-    return delivery
+    return delivery, None
 
 
 def _parse_items(payload):
@@ -150,6 +174,31 @@ def _parse_items(payload):
     return lines
 
 
+def _parse_suburb(raw):
+    run = DELIVERY_RUNS.get(raw.lower())
+    if run is None:
+        raise OrderError(422, "outside_delivery_area",
+                         f"We do not deliver to {raw} yet.",
+                         {"delivery_suburbs": sorted(s.title() for s in DELIVERY_RUNS)})
+    return raw.title(), run
+
+
+def _price(lines):
+    """Subtotal, delivery fee, total and GST for priced lines."""
+    subtotal = sum(line["line_total_cents"] for line in lines)
+    if subtotal < MIN_SUBTOTAL_CENTS:
+        raise OrderError(422, "below_minimum",
+                         f"Wholesale orders start at ${MIN_SUBTOTAL_CENTS / 100:.2f}; "
+                         f"this order is ${subtotal / 100:.2f}.",
+                         {"subtotal_cents": subtotal,
+                          "minimum_cents": MIN_SUBTOTAL_CENTS})
+    delivery_fee = 0 if subtotal >= FREE_DELIVERY_FROM_CENTS else DELIVERY_FEE_CENTS
+    total = subtotal + delivery_fee
+    # Prices are GST-inclusive, so the GST component is total / 11.
+    gst = int((Decimal(total) / Decimal(11)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return subtotal, delivery_fee, total, gst
+
+
 def fingerprint(cafe_name, suburb, delivery, lines):
     """Stable hash of what was ordered, for idempotency conflicts."""
     canonical = json.dumps({
@@ -172,35 +221,18 @@ def validate_order(payload, now=None):
     if not EMAIL_RE.match(email):
         raise OrderError(422, "bad_email", "contact_email does not look like an email address.",
                          {"field": "contact_email"})
-    suburb_raw = _require_text(payload, "suburb", 60)
-    run = DELIVERY_RUNS.get(suburb_raw.lower())
-    if run is None:
-        raise OrderError(422, "outside_delivery_area",
-                         f"We do not deliver to {suburb_raw} yet.",
-                         {"delivery_suburbs": sorted(s.title() for s in DELIVERY_RUNS)})
-    suburb = suburb_raw.title()
+    suburb, run = _parse_suburb(_require_text(payload, "suburb", 60))
     idempotency_key = _require_text(payload, "idempotency_key", 80)
     notes = payload.get("notes") or ""
     if not isinstance(notes, str) or len(notes) > 200:
         raise OrderError(422, "bad_notes", "notes must be text of at most 200 characters.",
                          {"field": "notes"})
 
-    delivery = _parse_delivery_date(payload, now)
+    delivery, requested = _parse_delivery_date(payload, now)
     lines = _parse_items(payload)
+    subtotal, delivery_fee, total, gst = _price(lines)
 
-    subtotal = sum(line["line_total_cents"] for line in lines)
-    if subtotal < MIN_SUBTOTAL_CENTS:
-        raise OrderError(422, "below_minimum",
-                         f"Wholesale orders start at ${MIN_SUBTOTAL_CENTS / 100:.2f}; "
-                         f"this order is ${subtotal / 100:.2f}.",
-                         {"subtotal_cents": subtotal,
-                          "minimum_cents": MIN_SUBTOTAL_CENTS})
-    delivery_fee = 0 if subtotal >= FREE_DELIVERY_FROM_CENTS else DELIVERY_FEE_CENTS
-    total = subtotal + delivery_fee
-    # Prices are GST-inclusive, so the GST component is total / 11.
-    gst = int((Decimal(total) / Decimal(11)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-
-    return {
+    order = {
         "id": "ord-" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:12],
         "idempotency_key": idempotency_key,
         "fingerprint": fingerprint(cafe_name, suburb, delivery, lines),
@@ -216,8 +248,137 @@ def validate_order(payload, now=None):
         "gst_cents": gst,
         "notes": notes.strip(),
         "status": "confirmed",
+        "version": 1,
         "created_at": now.isoformat(),
     }
+    if requested is not None:
+        # The cafe asked for a day whose cutoff had passed and
+        # opted in to the earliest open delivery. Say so on the
+        # confirmation, so nobody expects bread on the wrong day.
+        order["requested_delivery_date"] = requested.isoformat()
+        order["delivery_rolled"] = True
+    return order
+
+
+def _require_changeable(order, now, action):
+    """Confirmed and still before cutoff, or a rejection.
+
+    The same cutoff walk that closes new orders closes changes:
+    once 14:00 passes, tonight's bake is planned from these
+    orders and the sheet goes to the bakers at 15:00, so a quiet
+    change after that would bake the wrong bread.
+    """
+    if order["status"] == "cancelled":
+        raise OrderError(409, "order_cancelled",
+                         "This order is cancelled and cannot be changed; "
+                         "place a new order instead.")
+    delivery = date.fromisoformat(order["delivery_date"])
+    cutoff = cutoff_for(delivery)
+    if now >= cutoff:
+        raise OrderError(
+            422, "cutoff_passed",
+            f"Orders for {delivery.isoformat()} closed at "
+            f"{cutoff.strftime('%a %d %b %H:%M')} Sydney time, so this "
+            f"order can no longer be {action}. Call the bakery if "
+            "something is wrong with tomorrow's delivery.",
+            {"cutoff_at": cutoff.isoformat(),
+             "earliest_delivery_date": earliest_delivery(now).isoformat()})
+    return delivery
+
+
+def amend_order(order, payload, now=None):
+    """Apply a cafe's change to a confirmed order, before cutoff.
+
+    Items (full replacement), suburb and notes can change, and
+    the order is repriced from scratch -- pack sizes, the $40
+    minimum, the delivery fee and GST all re-apply, so shrinking
+    an order can bring the delivery fee back. The delivery date
+    cannot change: it is the Cosmos partition key, so moving an
+    order to another day means cancelling it and placing a new
+    one. Returns ``(order, changed)``; a repeat of the same
+    change is a no-op, so a retried request is safe.
+    """
+    if not isinstance(payload, dict):
+        raise OrderError(400, "bad_body", "Request body must be a JSON object.")
+    now = now or now_sydney()
+    delivery = _require_changeable(order, now, "changed")
+
+    allowed = {"items", "suburb", "notes", "contact_email"}
+    unknown = sorted(set(payload) - allowed)
+    if unknown:
+        raise OrderError(
+            422, "unknown_field",
+            "Only items, suburb and notes can be changed; "
+            f"got {', '.join(unknown)}. To move the delivery day, "
+            "cancel this order and place a new one.",
+            {"fields": unknown})
+    if not ({"items", "suburb", "notes"} & set(payload)):
+        raise OrderError(422, "no_change",
+                         "Send at least one of items, suburb or notes.")
+
+    updated = dict(order)
+    fields = []
+    if "items" in payload:
+        lines = _parse_items(payload)
+        subtotal, delivery_fee, total, gst = _price(lines)
+        if lines != order["items"]:
+            fields.append("items")
+        updated.update(items=lines, subtotal_cents=subtotal,
+                       delivery_fee_cents=delivery_fee, total_cents=total,
+                       gst_cents=gst)
+    if "suburb" in payload:
+        suburb, run = _parse_suburb(_require_text(payload, "suburb", 60))
+        if suburb != order["suburb"]:
+            fields.append("suburb")
+        updated.update(suburb=suburb, delivery_run=run)
+    if "notes" in payload:
+        notes = payload.get("notes") or ""
+        if not isinstance(notes, str) or len(notes) > 200:
+            raise OrderError(422, "bad_notes",
+                             "notes must be text of at most 200 characters.",
+                             {"field": "notes"})
+        if notes.strip() != order["notes"]:
+            fields.append("notes")
+        updated["notes"] = notes.strip()
+
+    if not fields:
+        return order, False
+    updated["fingerprint"] = fingerprint(
+        updated["cafe_name"], updated["suburb"], delivery, updated["items"])
+    updated["version"] = order.get("version", 1) + 1
+    updated["updated_at"] = now.isoformat()
+    updated["history"] = list(order.get("history", [])) + [{
+        "action": "amended", "at": now.isoformat(), "fields": fields,
+        "previous_total_cents": order["total_cents"],
+        "total_cents": updated["total_cents"],
+    }]
+    return updated, True
+
+
+def cancel_order(order, now=None):
+    """Cancel a confirmed order, before cutoff.
+
+    Returns ``(order, changed)``. Cancelling twice is a no-op
+    success -- the cafe's intent is already met, even if the
+    retry lands after cutoff. The order stays in the store with
+    ``status="cancelled"``: the bake sheet and the cutoff
+    reminder already filter on status, and the bakery keeps a
+    record of what was cancelled and when.
+    """
+    now = now or now_sydney()
+    if order["status"] == "cancelled":
+        return order, False
+    _require_changeable(order, now, "cancelled")
+    updated = dict(order)
+    updated.update(status="cancelled", cancelled_at=now.isoformat(),
+                   updated_at=now.isoformat(),
+                   version=order.get("version", 1) + 1)
+    updated["history"] = list(order.get("history", [])) + [{
+        "action": "cancelled", "at": now.isoformat(),
+        "previous_total_cents": order["total_cents"],
+        "total_cents": 0,
+    }]
+    return updated, True
 
 
 def build_bake_sheet(orders, delivery):
