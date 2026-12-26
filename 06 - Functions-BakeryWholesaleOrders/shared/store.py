@@ -49,6 +49,15 @@ duplicate create (409) means another run already sent it.
 Claiming before sending is what makes a timer re-run safe --
 see ``shared/notify.py`` for the trade-off when a send fails.
 
+Day 4 adds ``update_order`` for amendments and cancellation.
+An update carries the version the caller read, and the store
+refuses it if the stored version has moved on -- two changes
+racing (the cafe on the phone and the cafe on the website)
+must not silently overwrite each other. In Cosmos the replace
+also carries the document's ``_etag`` as an IfNotModified
+condition, so the guard holds between instances, not just
+within one process; a 412 from Cosmos is the same refusal.
+
 Configuration is all-or-nothing. With no Cosmos settings at
 all the in-memory store is used, with a loud warning, for
 local runs and tests. With *some* Cosmos settings present
@@ -91,6 +100,15 @@ def _clean(document, drop=()):
     }
 
 
+class OrderVersionConflict(Exception):
+    """The order changed since the caller read it.
+
+    The caller answers 409 and the cafe re-reads the order
+    before deciding again, rather than the store picking a
+    winner between two versions of the same change.
+    """
+
+
 class IdempotencyConflict(Exception):
     """Same idempotency key, different order: the cafe changed its mind
     mid-retry, and silently keeping either version would be wrong."""
@@ -124,6 +142,23 @@ class InMemoryStore:
                 return copy.deepcopy(existing), False
             self._by_key[order["idempotency_key"]] = copy.deepcopy(order)
             return copy.deepcopy(order), True
+
+    def update_order(self, order, expected_version):
+        """Replace an order, if it is still at ``expected_version``.
+
+        Returns the stored order, or None if there is no such
+        order. Raises ``OrderVersionConflict`` when the stored
+        version has moved on since the caller read it.
+        """
+        with self._lock:
+            current = self._by_key.get(order["idempotency_key"])
+            if (current is None or current["id"] != order["id"]
+                    or current["delivery_date"] != order["delivery_date"]):
+                return None
+            if current.get("version", 1) != expected_version:
+                raise OrderVersionConflict(order["id"])
+            self._by_key[order["idempotency_key"]] = copy.deepcopy(order)
+            return copy.deepcopy(order)
 
     def list_for_date(self, delivery_date):
         with self._lock:
@@ -166,9 +201,11 @@ class CosmosOrderStore:
 
     ``container`` is an azure.cosmos ContainerProxy in Azure
     and a small fake in the tests -- this class only relies
-    on ``create_item`` / ``read_item`` / ``query_items``, and
+    on ``create_item`` / ``read_item`` / ``query_items`` /
+    ``replace_item``, and
     on failures carrying a ``status_code`` (404 for a missing
-    point read, 409 for a duplicate create), which is how the
+    point read, 409 for a duplicate create, 412 for a failed
+    etag condition on replace), which is how the
     real SDK reports them. The SDK itself is imported lazily
     in ``build_cosmos_store`` so tests and local runs need no
     Azure packages beyond azure-functions.
@@ -254,6 +291,44 @@ class CosmosOrderStore:
     def get_order(self, order_id, delivery_date):
         """Point-read one order; 404 (or a wrong date) is None."""
         return self._read(order_id, delivery_date)
+
+    def update_order(self, order, expected_version):
+        """Replace an order, if it is still at ``expected_version``.
+
+        Same contract as the in-memory store. The replace is
+        conditional on the ``_etag`` just read (IfNotModified),
+        so another instance writing between the read and the
+        replace gets a 412 here instead of being overwritten.
+        The delivery date cannot change -- it is the partition
+        key, and ``amend_order`` already refuses to move it.
+        """
+        try:
+            current = self._container.read_item(
+                item=order["id"], partition_key=order["delivery_date"])
+        except Exception as exc:  # CosmosResourceNotFoundError
+            if getattr(exc, "status_code", None) == 404:
+                return None
+            raise
+        if current.get("version", 1) != expected_version:
+            raise OrderVersionConflict(order["id"])
+        try:
+            from azure.cosmos import MatchConditions
+
+            match_condition = MatchConditions.IfNotModified
+        except ImportError:  # tests: the fake records the value
+            match_condition = "IfNotModified"
+        try:
+            saved = self._container.replace_item(
+                item=order["id"],
+                body={**order, "type": "order"},
+                etag=current.get("_etag"),
+                match_condition=match_condition,
+            )
+        except Exception as exc:  # CosmosAccessConditionFailedError
+            if getattr(exc, "status_code", None) == 412:
+                raise OrderVersionConflict(order["id"]) from exc
+            raise
+        return _clean(saved, drop=("type",))
 
     def claim_notification(self, notification_id, delivery_date,
                            kind, recipient):

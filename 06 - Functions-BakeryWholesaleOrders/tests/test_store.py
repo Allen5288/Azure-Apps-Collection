@@ -1,4 +1,4 @@
-"""Day-2 storage (plus day-3 notification claims): Cosmos DB
+"""Day-2 storage (plus day-3 claims, day-4 updates): Cosmos DB
 behind the day-1 store interface.
 
 No live Azure and no azure-cosmos install: a fake container stands
@@ -14,11 +14,12 @@ from datetime import datetime
 
 import pytest
 
-from shared.orders import SYDNEY, validate_order
+from shared.orders import SYDNEY, amend_order, cancel_order, validate_order
 from shared.store import (
     CosmosOrderStore,
     IdempotencyConflict,
     InMemoryStore,
+    OrderVersionConflict,
     build_cosmos_store,
     cosmos_settings,
     get_store,
@@ -73,6 +74,20 @@ class FakeContainer:
             # this create lost: the document exists, we get 409.
             self.race_on_create = False
             raise FakeCosmosError(409)
+        return copy.deepcopy(stored)
+
+    def replace_item(self, item, body, etag=None, match_condition=None):
+        # Honours the etag condition the store relies on: a
+        # stale etag is a 412, like Cosmos IfNotModified.
+        key = (body["delivery_date"], item)
+        current = self.documents.get(key)
+        if current is None:
+            raise FakeCosmosError(404)
+        if match_condition is not None and etag != current["_etag"]:
+            raise FakeCosmosError(412)
+        stored = {**copy.deepcopy(body), "_rid": "fake",
+                  "_etag": current["_etag"] + "-next", "_ts": 0}
+        self.documents[key] = stored
         return copy.deepcopy(stored)
 
     def read_item(self, item, partition_key):
@@ -272,3 +287,48 @@ def test_claim_notification_only_first_claim_wins(cosmos):
         "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is True
     assert memory.claim_notification(
         "bake-sheet:2026-12-28", "2026-12-28", "bake_sheet", None) is False
+
+
+# --- day-4 updates, same contract on both stores --------------------
+
+def test_update_order_round_trip_both_stores(cosmos):
+    cosmos_store, container = cosmos
+    for store in (InMemoryStore(), cosmos_store):
+        order = make_order()
+        store.save_if_absent(order)
+        amended, changed = amend_order(
+            order, {"items": [{"sku": "SD-800", "quantity": 16}]},
+            now=THU_10AM)
+        assert changed is True
+        stored = store.update_order(amended, expected_version=1)
+        assert stored["version"] == 2
+        assert stored["total_cents"] == 12480
+        assert "type" not in stored and "_etag" not in stored
+        read_back = store.get_order(order["id"], order["delivery_date"])
+        assert read_back["items"][0]["quantity"] == 16
+    # The Cosmos document kept its type marker and a fresh etag.
+    document = next(iter(container.documents.values()))
+    assert document["type"] == "order"
+    assert document["_etag"].endswith("-next")
+
+
+def test_update_order_stale_version_conflicts_both_stores(cosmos):
+    cosmos_store, _ = cosmos
+    for store in (InMemoryStore(), cosmos_store):
+        order = make_order()
+        store.save_if_absent(order)
+        amended, _ = amend_order(order, {"notes": "First"}, now=THU_10AM)
+        store.update_order(amended, expected_version=1)
+        # A second change built on the version-1 read must not
+        # silently overwrite the first.
+        stale, _ = cancel_order(order, now=THU_10AM)
+        with pytest.raises(OrderVersionConflict):
+            store.update_order(stale, expected_version=1)
+        assert store.get_order(order["id"], order["delivery_date"])["status"] == "confirmed"
+
+
+def test_update_order_missing_order_returns_none_both_stores(cosmos):
+    cosmos_store, _ = cosmos
+    order = make_order()
+    assert InMemoryStore().update_order(order, expected_version=1) is None
+    assert cosmos_store.update_order(order, expected_version=1) is None
