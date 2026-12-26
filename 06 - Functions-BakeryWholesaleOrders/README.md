@@ -30,6 +30,10 @@ This case builds the order desk for that deadline:
 - `GetOrder` (`GET /api/Order/{id}?delivery_date=YYYY-MM-DD`,
   function auth) — a cafe reads its confirmation back by order id
   and delivery date together.
+- `ChangeOrder` (`PATCH` / `DELETE /api/Order/{id}?delivery_date=…`,
+  function auth) — a cafe changes or cancels its order while the
+  cutoff is still ahead; a late new order can opt in to the
+  earliest delivery still open.
 
 ## Day 1 of 5 — scaffold, order rules, bake sheet (2026-12-24)
 
@@ -255,6 +259,80 @@ so the rule is right when it lands.
   log", that is the next design step, not a silent retry loop.
 
 
+## Day 4 of 5 — order changes, cancellation, late orders (2026-12-27)
+
+Cafes change their minds: a function on Saturday, a quiet Tuesday.
+Until today the only answer was a phone call and a note on the bake
+sheet. Now a cafe can fix its own order — but only while fixing it
+is still physically possible:
+
+- **`PATCH /api/Order/{id}?delivery_date=…`** replaces items, suburb
+  or notes and reprices from scratch: pack sizes, the $40 minimum,
+  the delivery fee and GST all re-apply, so growing past $120 drops
+  the delivery fee and shrinking brings it back. The response is the
+  updated confirmation, with a `version` and a `history` entry
+  recording what changed and the total before and after.
+- **`DELETE` on the same route cancels.** The order stays in the
+  store as `status="cancelled"` — the bake sheet and the cutoff
+  reminder already filter on status, and the bakery keeps a record
+  of what was cancelled and when. Cancelling twice is a no-op
+  success, even if the retry lands after cutoff: the cafe's intent
+  is already met. Amending a cancelled order is a 409.
+- **The cutoff closes changes exactly as it closes new orders.**
+  The same `cutoff_for` walk decides: Friday's order is changeable
+  until Thursday 14:00, Monday's until Saturday 14:00 — Sunday is
+  not a second chance. After cutoff the rejection says when orders
+  closed and to call the bakery, because the bake is planned and
+  the sheet goes to the bakers at 15:00. That timing is also why a
+  change sends no notification: changes only land before cutoff, so
+  the 15:00 sheet always shows the final order.
+- **The delivery day cannot move.** It is the Cosmos partition key,
+  so there is no document to edit in place on another day; moving
+  means cancelling and placing a new order, and the error says so
+  instead of failing obscurely.
+- **Late orders roll, but only when the cafe says so.** A new order
+  for a day whose cutoff has passed is still rejected with the
+  earliest delivery still open — unless it carries
+  `accept_earliest_delivery: true`, in which case it is booked for
+  that earliest day (Saturday afternoon asking for Monday lands on
+  Tuesday) and the confirmation carries `requested_delivery_date`
+  and `delivery_rolled`, so nobody expects bread on the wrong
+  morning. Silently moving a delivery day would be worse than
+  rejecting it. Only a missed cutoff rolls; a Sunday date is a
+  different mistake and is still rejected.
+
+Two guards keep changes honest. The request must carry the
+`contact_email` from the confirmation, so knowing an order id alone
+is not enough to change another cafe's bread — a guard against
+accidents, not real authentication (function auth is still the
+outer gate; per-cafe accounts are a deployment decision). And the
+store update carries the `version` the caller read:
+`store.update_order` refuses a stale version on both stores — in
+Cosmos the replace also carries the document's `_etag` as an
+IfNotModified condition, so the guard holds between instances —
+and the loser gets a 409 telling it to re-read, rather than two
+racing changes silently overwriting each other. A repeat of the
+same change is a no-op (`changed: false`, no version bump), so a
+retried request is safe. One consequence worth knowing: amending
+recomputes the order fingerprint, so resubmitting the original
+order under the same idempotency key afterwards is a 409 conflict,
+not a silent restore of the old contents.
+
+### Honest limits on day 4
+
+- No live Azure deploy has been run for this case: the change and
+  cancel rules are proven with fixed clocks, the Cosmos replace and
+  its etag condition against the fake container (which now honours
+  a stale etag with a 412). Day 5 is the live proof.
+- The email check is not authentication. Anyone with the function
+  key, an order id, its delivery date and the cafe's email can
+  change that order. Per-cafe accounts or signed links are a
+  deployment decision for day 5, stated rather than faked.
+- There is no refund or credit handling: cancelling before cutoff
+  simply means no bread and no charge is taken anywhere in this
+  case — payment was never in scope, and inventing it here would
+  hide that.
+
 ## Build plan
 
 - **Day 1 (done):** scaffold, catalogue, order validation and
@@ -268,8 +346,9 @@ so the rule is right when it lands.
   12:00 cutoff reminder to cafes that ordered last week but not
   today, through a log-by-default sender seam with send-once
   claims in the store.
-- **Day 4:** order changes and cancellation before cutoff, with the
-  same cutoff walk deciding what is still changeable; late-order
-  handling after cutoff.
+- **Day 4 (done):** order changes and cancellation before cutoff,
+  with the same cutoff walk deciding what is still changeable;
+  late orders roll to the earliest open delivery when the cafe
+  opts in.
 - **Day 5:** deployment guide, worked cost at bakery volume,
   deploy-time config validation, pre-deploy smoke check, case close.
