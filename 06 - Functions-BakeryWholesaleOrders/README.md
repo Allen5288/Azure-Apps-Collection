@@ -35,6 +35,11 @@ This case builds the order desk for that deadline:
   cutoff is still ahead; a late new order can opt in to the
   earliest delivery still open.
 
+**Status: finished (5 of 5).** See `DEPLOY.md` for the
+deployment path and its live-verification steps; no live
+Azure deploy has been run yet, and no real message has been
+sent.
+
 ## Day 1 of 5 — scaffold, order rules, bake sheet (2026-12-24)
 
 What landed:
@@ -333,6 +338,93 @@ not a silent restore of the old contents.
   case — payment was never in scope, and inventing it here would
   hide that.
 
+## Day 5 of 5 — deployment guide, cost, case close (2026-12-28)
+
+The case closes the way the earlier cases did: not with a new
+feature, but with the path from this folder to a running
+bakery order desk, and the checks that stop a quiet
+misconfiguration from reaching Azure.
+
+- **`DEPLOY.md`** — the full deployment: resource group,
+  storage account, serverless Cosmos DB with the container
+  created once at deployment time (partition key
+  `/delivery_date`), Consumption-plan function app on Python
+  3.12, every app setting in one table, publish, and a
+  five-step live verification in order — host starts clean
+  with no in-memory-store warning, a test order placed and
+  safely retried, read back and changed before cutoff, the
+  first 12:00 reminder, and the first 15:00 bake sheet in
+  front of the bakers. Until that sheet lands, it is deployed,
+  not proven.
+- **`shared/config.py`** — deploy-time config validation, the
+  pre-deploy gate. It is deliberately stricter than the
+  runtime fallbacks, which are right for a laptop and
+  dangerous in Azure: no `COSMOS_*` settings at all would hold
+  orders in process memory (and the bake sheet could read an
+  empty store), no `NOTIFY_*` settings would send the sheet
+  and reminders to the function log where no baker or cafe
+  sees them, and a wrong `WEBSITE_TIME_ZONE` would fire the
+  12:00 reminder after the cutoff it exists to beat. The gate
+  lists every problem at once — emulator storage, missing or
+  placeholder settings, partial Cosmos configuration, a
+  half-configured notify channel, a time zone other than
+  `Australia/Sydney` — and never echoes a secret value.
+  Log-only notification is a warning, not a failure: a bakery
+  may relay the sheet from the log by habit, but it must
+  choose that, not drift into it.
+- **`scripts/smoke_check.py`** — run before publishing, and
+  after any settings change. It loads `local.settings.json`
+  (real environment variables win), runs the config gate, then
+  a fixed-clock offline dry run of the whole case: last week's
+  order, the 12:00 reminder captured and not repeated on a
+  re-run, today's orders, a duplicate retry, an amend before
+  cutoff with its version bump, the 15:00 bake sheet sent once
+  with the amended quantities, and the lookup by id + date.
+  No Cosmos DB, no function host, no network, nothing sent.
+- **Worked cost, assumptions stated** (in `DEPLOY.md`): 40
+  cafes, about 30 orders a day, 6 delivery days a week —
+  roughly 1,050 executions and 80,000 Cosmos RU a month, well
+  inside the assumed free grants, for about five to ten cents
+  a month, effectively $0. Rates and grants are labelled
+  assumptions, not quotes; the first cost lever at larger
+  volume is the per-submission idempotency query, alongside a
+  TTL/archive policy for old delivery days.
+
+**Case finished (5 of 5).** A cafe can order for tomorrow
+morning before the 14:00 cutoff (Saturday for Monday), change
+or cancel while the cutoff is still ahead, opt in to the
+earliest open delivery when late, and read its confirmation
+back; last week's cafes are reminded at 12:00 while they can
+still act; and at 15:00 the bakers get one bake sheet with the
+final orders, claimed before sending so a timer re-run cannot
+bake double. Orders persist in Cosmos DB partitioned by
+delivery date, configuration fails loudly instead of falling
+back quietly, and the deploy path is written down with its
+verification steps.
+
+### Honest limits at close
+
+- No live Azure deploy has been run for this case, no real
+  Cosmos DB account has been touched, and no real message has
+  been sent: every store, sender and timer behaviour is proven
+  against the in-memory store, the fake Cosmos container and
+  an injected poster, with fixed clocks. `DEPLOY.md` Step 5 —
+  the first real order day, ending with a correct sheet in
+  front of the bakers at 15:00 — is still the live proof.
+- The local `func start` run is unverified: no function host
+  was started in this environment, so trigger bindings and
+  `WEBSITE_TIME_ZONE` behaviour are verified by reading
+  `function.json`, not by a running host.
+- Decisions stated rather than faked, for whoever deploys
+  this for real: an email provider (and whose domain sends
+  reminders), per-cafe accounts or signed links instead of
+  the contact-email guard and the shared function key, a
+  cafe id instead of free-text names, managed identity
+  instead of the stored Cosmos key, and moving the catalogue,
+  prices and suburbs out of code. None of them block the
+  deploy in `DEPLOY.md`; all of them matter before a real
+  bakery's cafes depend on it.
+
 ## Build plan
 
 - **Day 1 (done):** scaffold, catalogue, order validation and
@@ -350,5 +442,7 @@ not a silent restore of the old contents.
   with the same cutoff walk deciding what is still changeable;
   late orders roll to the earliest open delivery when the cafe
   opts in.
-- **Day 5:** deployment guide, worked cost at bakery volume,
-  deploy-time config validation, pre-deploy smoke check, case close.
+- **Day 5 (done):** deployment guide (`DEPLOY.md`), worked
+  cost at bakery volume, deploy-time config validation
+  (`shared/config.py`), pre-deploy smoke check
+  (`scripts/smoke_check.py`), case close.
