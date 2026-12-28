@@ -76,15 +76,22 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.cancel import cancel_booking, parse_reason
 from shared.checkin import SYDNEY
 from shared.config import validate_config
 from shared.waitlist import offer_fields, select_offer
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -146,7 +153,7 @@ def _offer_freed_slot(container, booking: dict, now: datetime) -> None:
     first.update(offer_fields(booking["id"], now))
     container.replace_item(item=first["id"], body=first)
 
-    logging.info(
+    logger.info(
         "CancelCheckIn: freed slot %s offered to %s (%s), "
         "expires %s",
         booking["id"],
@@ -165,7 +172,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("CancelCheckIn: %s", exc)
+        logger.error("CancelCheckIn: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     booking_id = req.route_params.get("bookingId")
@@ -219,7 +226,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     # rewritten, and the original cancellation time and reason
     # stand.
     if str(document.get("status", "")).strip().lower() == "cancelled":
-        logging.info(
+        logger.info(
             "CancelCheckIn: %s already cancelled at %s",
             booking_id,
             document.get("cancelled_at", ""),
@@ -234,7 +241,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     document.update(cancelled)
     container.replace_item(item=document["id"], body=document)
 
-    logging.info(
+    logger.info(
         "CancelCheckIn: %s cancelled at %s (reason: %s)",
         booking_id,
         cancelled["cancelled_at"],
@@ -248,8 +255,8 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     # error on a cancellation that already happened.
     try:
         _offer_freed_slot(container, document, datetime.now(SYDNEY))
-    except Exception:  # noqa: BLE001 — the cancellation must stand
-        logging.exception(
+    except Exception:
+        logger.exception(
             "CancelCheckIn: %s cancelled, but offering the freed "
             "slot to the waitlist failed",
             booking_id,

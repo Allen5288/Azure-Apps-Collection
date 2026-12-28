@@ -8,7 +8,6 @@ list view. The endpoints are covered in test_waitlist_function.py.
 from datetime import datetime, timedelta
 
 import pytest
-
 from shared.checkin import SYDNEY
 from shared.waitlist import (
     OFFER_WINDOW_MIN,

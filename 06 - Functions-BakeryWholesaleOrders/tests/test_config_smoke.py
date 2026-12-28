@@ -14,7 +14,6 @@ import os
 import tempfile
 
 import pytest
-
 from shared.config import config_problems, config_warnings, validate_config
 
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")

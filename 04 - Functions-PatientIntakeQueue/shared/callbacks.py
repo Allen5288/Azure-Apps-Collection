@@ -20,7 +20,7 @@ what order?" This module shapes that list from the stored
   records are read for the list.
 """
 
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -40,7 +40,7 @@ def _moment(raw) -> datetime | None:
     except (TypeError, ValueError):
         return None
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     return moment
 
 
@@ -116,8 +116,8 @@ def build_callback_list(
         submitted_at = _moment(record.get("submitted_at"))
         return (
             _PRIORITY_RANK.get(record.get("priority"), len(PRIORITIES)),
-            callback_by or datetime.max.replace(tzinfo=timezone.utc),
-            submitted_at or datetime.max.replace(tzinfo=timezone.utc),
+            callback_by or datetime.max.replace(tzinfo=UTC),
+            submitted_at or datetime.max.replace(tzinfo=UTC),
             record.get("intake_id", ""),
         )
 
@@ -129,7 +129,7 @@ def build_callback_list(
             by_priority[record["priority"]] += 1
 
     return {
-        "generated_at": now.astimezone(timezone.utc).isoformat(),
+        "generated_at": now.astimezone(UTC).isoformat(),
         "filters": {"priority": priority, "route": route, "due": due},
         "count": len(page),
         "total_matching": len(selected),

@@ -7,7 +7,6 @@ Sat 26, Sun 27, Mon 28, Tue 29 December 2026.
 from datetime import date, datetime
 
 import pytest
-
 from shared.orders import (
     SYDNEY,
     OrderError,

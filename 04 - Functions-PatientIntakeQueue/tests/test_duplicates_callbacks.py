@@ -12,7 +12,7 @@ import json
 import os
 import sys
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,14 +20,14 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared.callbacks import build_callback_list  # noqa: E402
-from shared.duplicates import (  # noqa: E402
+from shared.callbacks import build_callback_list
+from shared.duplicates import (
     find_duplicate,
     mark_duplicate,
     reason_similarity,
 )
-from shared.intake import build_message, validate_intake  # noqa: E402
-from shared.store import CosmosIntakeStore, InMemoryIntakeStore  # noqa: E402
+from shared.intake import build_message, validate_intake
+from shared.store import CosmosIntakeStore, InMemoryIntakeStore
 
 SYDNEY = ZoneInfo("Australia/Sydney")
 # Thursday 2026-12-17, 09:00 in Sydney.
@@ -326,7 +326,7 @@ def test_cosmos_store_triaged_query_is_cross_partition():
 
 def _install_azure_stub_if_needed():
     try:
-        import azure.functions  # noqa: F401
+        import azure.functions
 
         return
     except ImportError:
@@ -393,7 +393,7 @@ def _message(intake_id, submitted_at, **form_overrides):
 def test_process_marks_second_submit_duplicate_and_keeps_first(monkeypatch):
     store = InMemoryIntakeStore()
     monkeypatch.setattr(process, "get_store", lambda: store)
-    submitted = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    submitted = datetime(2026, 12, 17, tzinfo=UTC)
 
     process.main(_message("intake-1", submitted))
     process.main(_message("intake-2", submitted + timedelta(hours=1)))

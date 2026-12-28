@@ -46,6 +46,8 @@ import urllib.request
 
 from shared.orderlist import build_order_list
 
+logger = logging.getLogger(__name__)
+
 NOTIFY_ENV_VARS = ("NOTIFY_CHANNEL", "NOTIFY_WEBHOOK_URL")
 
 
@@ -129,7 +131,7 @@ class LogNotificationSender:
     channel = "log"
 
     def send(self, notification: dict) -> None:
-        logging.info(
+        logger.info(
             "Staff notification (log only): %s\n%s",
             notification["subject"],
             notification["text"],
@@ -252,7 +254,7 @@ def notify_after_check(store, summary: dict, check_date,
     try:
         sender.send(notification)
     except Exception as exc:
-        logging.error(
+        logger.error(
             "Staff notification via %s failed: %s",
             sender.channel, exc,
         )

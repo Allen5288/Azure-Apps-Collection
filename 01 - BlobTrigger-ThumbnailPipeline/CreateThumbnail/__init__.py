@@ -26,7 +26,6 @@ import os
 
 import azure.functions as func
 from azure.storage.blob import BlobServiceClient, ContentSettings
-
 from shared.images import (
     DEFAULT_MAX_PX,
     make_thumbnails,
@@ -34,11 +33,18 @@ from shared.images import (
     thumbnail_name,
 )
 
+logger = logging.getLogger(__name__)
+
+_blob_client_cache = {}
+
 
 def _blob_service_client():
-    return BlobServiceClient.from_connection_string(
-        os.environ["STORAGE_CONNECTION"]
-    )
+    conn = os.environ["STORAGE_CONNECTION"]
+    client = _blob_client_cache.get(conn)
+    if client is None:
+        client = BlobServiceClient.from_connection_string(conn)
+        _blob_client_cache[conn] = client
+    return client
 
 
 def _upload_thumbnail(client, container, blob_name, data, metadata):
@@ -55,7 +61,7 @@ def main(blob: func.InputStream) -> None:
     source_name = blob.name
     data = blob.read()
     if not data:
-        logging.warning("Empty blob %s — nothing to thumbnail", source_name)
+        logger.warning("Empty blob %s — nothing to thumbnail", source_name)
         return
 
     medium_px = int(os.environ.get("THUMBNAIL_MAX_PX", DEFAULT_MAX_PX))
@@ -67,7 +73,7 @@ def main(blob: func.InputStream) -> None:
         # them five times will not make them one. Log and drop, the
         # same rule ProcessRegistration uses for a message that can
         # never succeed — a poison blob must not block the trigger.
-        logging.error("Blob %s is not a decodable image — skipping", source_name)
+        logger.error("Blob %s is not a decodable image — skipping", source_name)
         return
 
     # A storage failure propagates on purpose: the upload is
@@ -93,7 +99,7 @@ def main(blob: func.InputStream) -> None:
                 "max_px": str(max_px),
             },
         )
-    logging.info(
+    logger.info(
         "Thumbnails written: %s (%d bytes) -> %s (%s)",
         source_name,
         len(data),

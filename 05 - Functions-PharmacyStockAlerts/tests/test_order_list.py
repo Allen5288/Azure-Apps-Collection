@@ -6,10 +6,9 @@ sender is exercised through a fake poster. Nothing here
 sends anything anywhere.
 """
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
-
 from shared.notify import (
     LogNotificationSender,
     WebhookNotificationSender,
@@ -25,7 +24,7 @@ from shared.orderlist import (
 from shared.store import InMemoryStockStore, run_low_stock_check
 
 TODAY = date(2026, 12, 21)
-NOW = datetime(2026, 12, 21, 7, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 21, 7, 30, tzinfo=UTC)
 
 
 def alert(sku, status="low", supplier="Example Wholesaler",

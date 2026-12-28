@@ -48,7 +48,7 @@ attendance and the clock:
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from shared.checkin import SYDNEY, parse_moment
 
@@ -92,7 +92,7 @@ def resolve_day(value: str | None) -> date:
     which the endpoint turns into a 400.
     """
     if value is None or (isinstance(value, str) and not value.strip()):
-        return datetime.now(timezone.utc).date()
+        return datetime.now(UTC).date()
     day = parse_day(value.strip()) if isinstance(value, str) else None
     if day is None:
         raise ValueError(f"date must be YYYY-MM-DD, got {value!r}")

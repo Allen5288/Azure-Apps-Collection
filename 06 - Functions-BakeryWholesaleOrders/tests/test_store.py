@@ -13,7 +13,6 @@ import copy
 from datetime import datetime
 
 import pytest
-
 from shared.orders import SYDNEY, amend_order, cancel_order, validate_order
 from shared.store import (
     CosmosOrderStore,

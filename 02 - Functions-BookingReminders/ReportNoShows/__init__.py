@@ -48,10 +48,11 @@ from datetime import datetime, timedelta
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.config import validate_config
 from shared.reminders import SYDNEY
 from shared.report import Report, renderReport
+
+logger = logging.getLogger(__name__)
 
 # How many days the report covers: a week of appointments is
 # enough to see a pattern (one practitioner, one weekday) and
@@ -59,8 +60,15 @@ from shared.report import Report, renderReport
 REPORT_DAYS = 7
 
 
+_cosmos_client_cache = {}
+
+
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -73,12 +81,12 @@ def main(mytimer: func.TimerRequest) -> Report:
     validate_config()
 
     if mytimer.past_due:
-        logging.warning("ReportNoShows is running late (past_due)")
+        logger.warning("ReportNoShows is running late (past_due)")
 
     today = datetime.now(SYDNEY).date()
     end = today - timedelta(days=1)
     start = end - timedelta(days=REPORT_DAYS - 1)
-    logging.info("ReportNoShows: reporting %s to %s", start, end)
+    logger.info("ReportNoShows: reporting %s to %s", start, end)
 
     container = _cosmos_container()
     # One query a day, cross-partition (the container is
@@ -102,7 +110,7 @@ def main(mytimer: func.TimerRequest) -> Report:
     )
 
     report = renderReport(items, start, end)
-    logging.info(
+    logger.info(
         "No-show report for %s to %s:\n%s", start, end, report.text
     )
     return report

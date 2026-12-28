@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Interactive Azure Functions serverless architecture showcase by Allen Xie — Async User Register API (Cosmos DB + Service Bus), live Canvas Blob Thumbnail Pipeline, and Sydney Physio Clinic Timer Reminder Simulator.">
@@ -316,7 +318,7 @@
       <a href="#lab">Interactive Labs</a>
       <a href="#add">Add Next Case</a>
     </nav>
-    <a class="btn dark sm" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    <a class="btn dark sm" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
   </div>
 </header>
 
@@ -615,7 +617,7 @@
         <h2 class="serif" style="margin:0;font-size:26px">Daily builds stay easy to publish</h2>
         <p>Add a new Azure Functions case folder, append one record to the <span class="mono">PROJECTS</span> array in <span class="mono">docs/index.html</span>, and push to <span class="mono">main</span>. GitHub Pages updates automatically.</p>
       </div>
-      <a class="btn primary" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">Browse Azure Codebase ↗</a>
+      <a class="btn primary" href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener noreferrer">Browse Azure Codebase ↗</a>
     </div>
   </section>
 </main>
@@ -634,7 +636,7 @@
       <a href="https://allen5288.github.io/React-Apps-Collection/">React</a>
       <a href="https://allen5288.github.io/Devops-Apps-Collection/">DevOps</a>
     </div>
-    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener">github.com/Allen5288/Azure-Apps-Collection</a></div>
+    <div>Built by <strong>Allen Xie</strong> (Sydney, Australia) · Source code at <a href="https://github.com/Allen5288/Azure-Apps-Collection" target="_blank" rel="noopener noreferrer">github.com/Allen5288/Azure-Apps-Collection</a></div>
   </div>
 </footer>
 
@@ -665,13 +667,57 @@ const PROJECTS = [
   {
     id: "booking-reminders",
     category: "timer",
-    badge: "Active Daily Case (Day 3/5)",
-    badgeClass: "azure",
+    badge: "Complete · 5/5 Days",
+    badgeClass: "live",
     title: "02 · Physio Clinic Booking Reminders",
     summary: "HTTP booking confirmation enforcing Sydney clinic hours (08:00–18:00) & overlap checks, paired with a daily 17:00 Sydney Timer Trigger sending SMS via Azure Communication Services.",
     stack: ["Azure Functions", "Timer Trigger", "Cosmos DB", "ACS SMS"],
     path: "02 - Functions-BookingReminders/",
     labTarget: "remind"
+  },
+  {
+    id: "clinic-checkin",
+    category: "messaging",
+    badge: "Complete · Cosmos DB",
+    badgeClass: "live",
+    title: "03 · Clinic Check-In & Waitlist",
+    summary: "Patient arrival check-in, cancellation, and waitlist claim functions backed by Cosmos DB with conflict-safe transitions.",
+    stack: ["Python 3.12", "Azure Functions", "Cosmos DB"],
+    path: "03 - Functions-ClinicCheckIn/",
+    labTarget: "remind"
+  },
+  {
+    id: "patient-intake",
+    category: "messaging",
+    badge: "Complete · Queue + Poison Report",
+    badgeClass: "live",
+    title: "04 · Patient Intake Queue",
+    summary: "Asynchronous intake submission and queue processor with idempotency guards, dead-letter poison inspection, and structured smoke checks.",
+    stack: ["Python 3.12", "Storage Queue", "Cosmos DB"],
+    path: "04 - Functions-PatientIntakeQueue/",
+    labTarget: "reg"
+  },
+  {
+    id: "pharmacy-stock-alerts",
+    category: "timer",
+    badge: "Complete · Lifecycle State Machine",
+    badgeClass: "live",
+    title: "05 · Pharmacy Stock Alerts",
+    summary: "Low-stock alert state machine (open, acknowledged, ordered, snoozed, resolved) with escalation, auto-resolution, and notification webhooks.",
+    stack: ["Python 3.12", "Timer Trigger", "Cosmos DB"],
+    path: "05 - Functions-PharmacyStockAlerts/",
+    labTarget: "remind"
+  },
+  {
+    id: "bakery-wholesale",
+    category: "messaging",
+    badge: "Complete · Order Workflow",
+    badgeClass: "live",
+    title: "06 · Bakery Wholesale Orders",
+    summary: "Wholesale order submission and amendment workflow enforcing cut-off windows, idempotency, and audit history.",
+    stack: ["Python 3.12", "Azure Functions", "Cosmos DB"],
+    path: "06 - Functions-BakeryWholesaleOrders/",
+    labTarget: "reg"
   }
 ];
 
@@ -702,7 +748,7 @@ function renderProjects() {
       <div class="path">${esc(p.path)}</div>
       <div class="card-foot">
         <button class="btn primary sm" type="button" data-open-lab="${esc(p.labTarget)}">Open Lab ↓</button>
-        <a class="btn sm" href="https://github.com/Allen5288/Azure-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener">Code ↗</a>
+        <a class="btn sm" href="https://github.com/Allen5288/Azure-Apps-Collection/tree/main/${encodeURIComponent(p.path.replace(/\/$/, ""))}" target="_blank" rel="noopener noreferrer">Code ↗</a>
       </div>
     </article>
   `).join("");

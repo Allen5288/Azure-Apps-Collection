@@ -18,11 +18,12 @@ actually landed twice is recognisable downstream.
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import azure.functions as func
-
 from shared.intake import build_message, validate_intake
+
+logger = logging.getLogger(__name__)
 
 
 def _error(message: str, status: int) -> func.HttpResponse:
@@ -46,9 +47,9 @@ def main(req: func.HttpRequest, msg: func.Out[str]) -> func.HttpResponse:
         return _error(str(exc), 422)
 
     intake_id = f"intake-{uuid.uuid4().hex[:12]}"
-    envelope = build_message(cleaned, intake_id, datetime.now(timezone.utc))
+    envelope = build_message(cleaned, intake_id, datetime.now(UTC))
     msg.set(json.dumps(envelope))
-    logging.info("SubmitIntake: %s queued for %s", intake_id, cleaned["phone"])
+    logger.info("SubmitIntake: %s queued for %s", intake_id, cleaned["phone"])
 
     return func.HttpResponse(
         json.dumps(

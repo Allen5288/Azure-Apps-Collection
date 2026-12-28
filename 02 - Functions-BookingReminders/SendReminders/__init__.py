@@ -41,18 +41,25 @@ in Azure — never commit the real values):
 
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.config import validate_config
 from shared.reminders import SYDNEY, appointments_due, build_message
 from shared.sender import send_reminder
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -65,10 +72,10 @@ def main(mytimer: func.TimerRequest) -> None:
     validate_config()
 
     if mytimer.past_due:
-        logging.warning("SendReminders is running late (past_due)")
+        logger.warning("SendReminders is running late (past_due)")
 
     target = datetime.now(SYDNEY).date() + timedelta(days=1)
-    logging.info("SendReminders: reminding appointments for %s", target)
+    logger.info("SendReminders: reminding appointments for %s", target)
 
     container = _cosmos_container()
     # One query a day, cross-partition (the container is
@@ -91,7 +98,7 @@ def main(mytimer: func.TimerRequest) -> None:
     due_ids = {a.booking_id for a in due}
     skipped = [item.get("id") for item in items if item.get("id") not in due_ids]
     for booking_id in skipped:
-        logging.warning("Skipping document %s: not due, not sendable, or unparseable", booking_id)
+        logger.warning("Skipping document %s: not due, not sendable, or unparseable", booking_id)
 
     clinic_contact = os.environ.get("CLINIC_CONTACT", "")
     by_id = {item.get("id"): item for item in items}
@@ -102,16 +109,16 @@ def main(mytimer: func.TimerRequest) -> None:
         )
         item = by_id[appointment.booking_id]
         item["reminder_sent"] = True
-        item["reminded_at"] = datetime.now(timezone.utc).isoformat()
+        item["reminded_at"] = datetime.now(UTC).isoformat()
         container.replace_item(item=item["id"], body=item)
-        logging.info(
+        logger.info(
             "Reminder sent for booking %s (%s, %s)",
             appointment.booking_id,
             appointment.name,
             appointment.appointment_date,
         )
 
-    logging.info(
+    logger.info(
         "SendReminders done for %s: %d sent, %d skipped",
         target,
         len(due),

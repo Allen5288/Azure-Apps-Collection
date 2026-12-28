@@ -6,10 +6,9 @@ notification sender. Dates are fixed so escalation and
 snooze behaviour never depends on the day the suite runs.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
-
 from shared.lifecycle import (
     InvalidTransition,
     alert_action_response,
@@ -27,7 +26,7 @@ from shared.store import (
 )
 
 TODAY = date(2026, 12, 22)
-NOW = datetime(2026, 12, 22, 7, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 22, 7, 30, tzinfo=UTC)
 YESTERDAY = TODAY - timedelta(days=1)
 
 

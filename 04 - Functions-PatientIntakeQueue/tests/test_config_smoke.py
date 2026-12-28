@@ -11,7 +11,6 @@ import json
 import os
 
 import pytest
-
 from shared.config import config_problems, validate_config
 
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -42,6 +41,18 @@ def _smoke_module():
 
 # --- config validation ---------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _isolate_env():
+    snapshot = os.environ.copy()
+    try:
+        yield
+    finally:
+        for key in list(os.environ.keys()):
+            if key not in snapshot:
+                os.environ.pop(key, None)
+        for key, val in snapshot.items():
+            os.environ[key] = val
 
 def test_complete_real_config_passes():
     assert config_problems(_good_env()) == []

@@ -37,17 +37,17 @@ import json
 import logging
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 CASE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CASE_ROOT)
 
-from shared.config import config_warnings, validate_config  # noqa: E402
-from shared.lifecycle import alert_action_response  # noqa: E402
-from shared.notify import notify_after_check  # noqa: E402
-from shared.orderlist import build_order_list  # noqa: E402
-from shared.stock import validate_stock_record  # noqa: E402
-from shared.store import InMemoryStockStore, run_low_stock_check  # noqa: E402
+from shared.config import config_warnings, validate_config
+from shared.lifecycle import alert_action_response
+from shared.notify import notify_after_check
+from shared.orderlist import build_order_list
+from shared.stock import validate_stock_record
+from shared.store import InMemoryStockStore, run_low_stock_check
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 
@@ -55,7 +55,7 @@ logging.basicConfig(level=logging.WARNING, format="%(message)s")
 # 2026-12-22 20:30 UTC. The dry run must not depend on the day
 # it happens to be executed.
 CHECK_DATE = date(2026, 12, 23)
-NOW = datetime(2026, 12, 22, 20, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 22, 20, 30, tzinfo=UTC)
 
 
 class _CapturingSender:
@@ -169,7 +169,7 @@ def _dry_run():
     next_day = date(2026, 12, 24)
     tomorrow = run_low_stock_check(
         store, next_day,
-        datetime(2026, 12, 23, 20, 30, tzinfo=timezone.utc))
+        datetime(2026, 12, 23, 20, 30, tzinfo=UTC))
     assert tomorrow["alerts_suppressed_active"] >= 1, tomorrow
     assert all(a["sku"] != "PARA-500-24" for a in tomorrow["alerts"]), tomorrow
 
@@ -182,7 +182,7 @@ def _dry_run():
     })
     after = run_low_stock_check(
         store, date(2026, 12, 28),
-        datetime(2026, 12, 27, 20, 30, tzinfo=timezone.utc))
+        datetime(2026, 12, 27, 20, 30, tzinfo=UTC))
     assert after["alerts_auto_resolved"] >= 1, after
     assert store.get_alert(alert_id)["state"] == "resolved"
 

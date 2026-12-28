@@ -59,14 +59,21 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.config import validate_config
 from shared.confirm import confirm_booking, is_double_booked
 from shared.reminders import SYDNEY, parse_moment
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -95,7 +102,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("ConfirmBooking: %s", exc)
+        logger.error("ConfirmBooking: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     try:
@@ -147,7 +154,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     stored_at = parse_moment(document.get("appointment_at") or "")
     if stored_at is not None:
         if stored_at == requested:
-            logging.info("ConfirmBooking: %s already confirmed for %s", booking_id, requested.isoformat())
+            logger.info("ConfirmBooking: %s already confirmed for %s", booking_id, requested.isoformat())
             return _ok(document)
         return _error(
             f"booking {booking_id!r} is already confirmed for "
@@ -190,7 +197,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
     document.update(confirmed)
     container.replace_item(item=document["id"], body=document)
-    logging.info(
+    logger.info(
         "ConfirmBooking: %s confirmed for %s with %s",
         booking_id,
         confirmed["appointment_at"],

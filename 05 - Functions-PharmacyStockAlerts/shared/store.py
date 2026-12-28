@@ -60,6 +60,8 @@ from shared.lifecycle import (
 )
 from shared.stock import low_stock_alerts, stock_status
 
+logger = logging.getLogger(__name__)
+
 # Environment variables (app settings in Azure, values in
 # local.settings.json locally). Endpoint and key are the
 # required pair; database and container have defaults so a
@@ -380,14 +382,14 @@ def get_store(env=None):
         settings = cosmos_settings(env)
         if settings:
             _store = build_cosmos_store(settings)
-            logging.info(
+            logger.info(
                 "Using Cosmos DB stock store: database %s, "
                 "container %s, partition /sku.",
                 settings["database"],
                 settings["container"],
             )
         else:
-            logging.warning(
+            logger.warning(
                 "Using the in-memory stock store: records vanish on "
                 "restart and are not shared between instances. "
                 "Local runs and tests only."

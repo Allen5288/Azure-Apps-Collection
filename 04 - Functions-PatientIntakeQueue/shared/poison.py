@@ -39,7 +39,9 @@ import json
 import logging
 import os
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
+logger = logging.getLogger(__name__)
 
 POISON_QUEUE_NAME = "patient-intake-poison"
 
@@ -188,7 +190,7 @@ def build_report(
     ) or (approximate_message_count is None and len(items) >= MAX_PEEK)
     report = {
         "queue": POISON_QUEUE_NAME,
-        "generated_at": generated_at.astimezone(timezone.utc).isoformat(),
+        "generated_at": generated_at.astimezone(UTC).isoformat(),
         "peeked_count": len(items),
         "approximate_message_count": approximate_message_count,
         "truncated": truncated,
@@ -246,7 +248,7 @@ def fetch_poison_report(
         raise ValueError("limit must be a whole number from 1 to 32")
     if not 1 <= limit <= MAX_PEEK:
         raise ValueError("limit must be a whole number from 1 to 32")
-    generated_at = generated_at or datetime.now(timezone.utc)
+    generated_at = generated_at or datetime.now(UTC)
     client = client if client is not None else get_poison_queue_client(env)
     try:
         # Peek, never receive: the messages stay exactly where
@@ -262,7 +264,7 @@ def fetch_poison_report(
         # The runtime creates the poison queue when the first
         # message lands in it. Before that, "no queue" is the
         # healthy state, not an error to page anyone over.
-        logging.info(
+        logger.info(
             "PoisonReport: %s does not exist yet; nothing has poisoned",
             POISON_QUEUE_NAME,
         )

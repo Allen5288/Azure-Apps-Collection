@@ -5,10 +5,9 @@ count, when a line is low, and how many the morning alert
 suggests ordering. Each test pins one of those decisions.
 """
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
-
 from shared.stock import (
     alert_id,
     build_alert,
@@ -18,7 +17,7 @@ from shared.stock import (
     validate_stock_record,
 )
 
-NOW = datetime(2026, 12, 19, 7, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 19, 7, 30, tzinfo=UTC)
 CHECK_DATE = date(2026, 12, 19)
 
 VALID = {

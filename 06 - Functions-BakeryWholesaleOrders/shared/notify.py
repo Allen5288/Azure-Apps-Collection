@@ -55,6 +55,8 @@ from datetime import timedelta
 
 from shared.orders import cutoff_for, earliest_delivery
 
+logger = logging.getLogger(__name__)
+
 NOTIFY_ENV_VARS = ("NOTIFY_CHANNEL", "NOTIFY_WEBHOOK_URL")
 
 
@@ -173,7 +175,7 @@ class LogNotificationSender:
     channel = "log"
 
     def send(self, message):
-        logging.info(
+        logger.info(
             "Notification (log only) kind=%s to=%s: %s\n%s",
             message["kind"], message["to"],
             message["subject"], message["text"],
@@ -260,7 +262,7 @@ def _send_claimed(store, sender, notification_id, delivery_date,
     try:
         sender.send(message)
     except Exception as exc:
-        logging.error(
+        logger.error(
             "Notification %s via %s failed: %s",
             notification_id, sender.channel, exc)
         return {"sent": False, "channel": sender.channel,

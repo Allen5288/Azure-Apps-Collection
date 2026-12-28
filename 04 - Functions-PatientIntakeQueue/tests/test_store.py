@@ -6,7 +6,6 @@ the status shaping is pure.
 """
 
 import pytest
-
 from shared.store import (
     CosmosIntakeStore,
     InMemoryIntakeStore,

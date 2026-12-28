@@ -37,7 +37,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from shared.images import thumbnail_name
 
@@ -54,7 +54,7 @@ def find_unprocessed(image_blobs, thumbnail_names, grace_minutes=DEFAULT_GRACE_M
     period is still processing and is not reported — the report is
     for blobs the pipeline has had time to handle and has not.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     unprocessed = []
     for blob in image_blobs:
         age_minutes = (now - blob.last_modified).total_seconds() / 60

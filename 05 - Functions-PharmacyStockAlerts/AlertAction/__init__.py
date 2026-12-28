@@ -32,9 +32,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import azure.functions as func
-
 from shared.lifecycle import alert_action_response
 from shared.store import get_store
+
+logger = logging.getLogger(__name__)
 
 SYDNEY = ZoneInfo("Australia/Sydney")
 
@@ -55,7 +56,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     )
     if status == 200:
         alert = body["alert"]
-        logging.info(
+        logger.info(
             "AlertAction: %s -> %s (changed=%s)",
             alert["id"], alert["state"], body["changed"],
         )

@@ -16,7 +16,7 @@ import importlib.util
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import azure.functions as func
 import pytest
@@ -24,7 +24,7 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared.checkin import SYDNEY  # noqa: E402
+from shared.checkin import SYDNEY
 
 _spec = importlib.util.spec_from_file_location(
     "day_sheet_fn",
@@ -141,7 +141,7 @@ def test_happy_path_returns_the_day_sheet(run):
 def test_default_date_is_today_utc_when_no_param(run):
     # No ?date= means today in UTC — the sheet is for the UTC
     # date, so the booking is seeded on it.
-    today_utc = datetime.now(timezone.utc).date().isoformat()
+    today_utc = datetime.now(UTC).date().isoformat()
     container, response = run([_booking(appointment_date=today_utc)], date=None)
     status, payload = _status_body(response)
     assert status == 200

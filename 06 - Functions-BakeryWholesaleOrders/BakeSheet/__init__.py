@@ -25,6 +25,8 @@ from shared.notify import get_sender, send_bake_sheet
 from shared.orders import build_bake_sheet, earliest_delivery, now_sydney
 from shared.store import get_store
 
+logger = logging.getLogger(__name__)
+
 
 def next_delivery_date(now):
     """The delivery day this run is baking for.
@@ -44,6 +46,6 @@ def main(timer):
     store = get_store()
     sheet = build_bake_sheet(
         store.list_for_date(delivery.isoformat()), delivery)
-    logging.info("Bake sheet for %s: %s", delivery.isoformat(), json.dumps(sheet))
+    logger.info("Bake sheet for %s: %s", delivery.isoformat(), json.dumps(sheet))
     sheet["notification"] = send_bake_sheet(store, get_sender(), sheet)
     return sheet

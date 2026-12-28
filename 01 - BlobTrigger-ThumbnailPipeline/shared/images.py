@@ -78,6 +78,7 @@ def make_thumbnail(
       The caller decides whether that is permanent (drop it) or
       transient (retry); see CreateThumbnail.
     """
+    Image.MAX_IMAGE_PIXELS = 25_000_000
     try:
         with Image.open(io.BytesIO(image_bytes)) as image:
             image.load()
@@ -86,7 +87,7 @@ def make_thumbnail(
             out = io.BytesIO()
             image.save(out, format="JPEG", quality=quality)
             return out.getvalue()
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ValueError(f"not a decodable image: {exc}") from exc
 
 
@@ -109,11 +110,12 @@ def make_thumbnails(
     Raises ValueError for bytes that are not a decodable image,
     exactly like make_thumbnail — the caller handles it the same way.
     """
+    Image.MAX_IMAGE_PIXELS = 25_000_000
     try:
         with Image.open(io.BytesIO(image_bytes)) as image:
             image.load()
             image = image.convert("RGB")
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ValueError(f"not a decodable image: {exc}") from exc
     return {
         label: _resize_from(image, max_px, quality)

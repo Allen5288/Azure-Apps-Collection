@@ -6,10 +6,9 @@ including the weekend roll-over.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-
 from shared.intake import (
     SYDNEY,
     build_message,
@@ -152,7 +151,7 @@ def test_message_round_trip_and_record_shape():
     cleaned = validate_intake(_form(pain_score=9))
     envelope = build_message(cleaned, "intake-abc123", MON_10AM)
     record = process_message(
-        json.dumps(envelope).encode(), datetime(2026, 12, 14, 0, 5, tzinfo=timezone.utc)
+        json.dumps(envelope).encode(), datetime(2026, 12, 14, 0, 5, tzinfo=UTC)
     )
     assert record["intake_id"] == "intake-abc123"
     assert record["status"] == "triaged"

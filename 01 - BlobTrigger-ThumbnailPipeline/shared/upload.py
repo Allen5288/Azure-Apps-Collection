@@ -53,12 +53,13 @@ def safe_blob_name(name: str | None) -> str | None:
 
 
 def is_decodable_image(data: bytes) -> bool:
-    """True when Pillow can decode the bytes as an image."""
+    """True when Pillow can decode the bytes as an image within pixel limits."""
+    Image.MAX_IMAGE_PIXELS = 25_000_000
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
         return True
-    except (UnidentifiedImageError, OSError):
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         return False
 
 

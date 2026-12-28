@@ -7,10 +7,9 @@ counts. All times are December in Sydney, so the offset is
 +11:00 (AEDT).
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime
 
 import pytest
-
 from shared.checkin import SYDNEY
 from shared.daysheet import day_sheet, parse_day, resolve_day
 
@@ -66,9 +65,9 @@ def test_parse_day_rejects_impossible_date():
 # resolve_day
 
 def test_resolve_day_defaults_to_today_utc():
-    before = datetime.now(timezone.utc).date()
+    before = datetime.now(UTC).date()
     result = resolve_day(None)
-    after = datetime.now(timezone.utc).date()
+    after = datetime.now(UTC).date()
     assert result in (before, after)
     assert resolve_day("") in (before, after)
 

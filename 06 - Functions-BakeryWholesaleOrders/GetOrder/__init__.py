@@ -12,7 +12,6 @@ import json
 from datetime import date
 
 import azure.functions as func
-
 from shared.store import get_store
 
 

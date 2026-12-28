@@ -54,14 +54,21 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.checkin import SYDNEY
 from shared.config import validate_config
 from shared.waitlist import new_entry, parse_join, position, queue
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -91,7 +98,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("JoinWaitlist: %s", exc)
+        logger.error("JoinWaitlist: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     raw = req.get_body()
@@ -143,7 +150,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
             and entry.get("status") in ("waiting", "offered")
             and str(entry.get("phone", "")).strip() == fields["phone"]
         ):
-            logging.info(
+            logger.info(
                 "JoinWaitlist: %s already in line for %s on %s "
                 "(position %s)",
                 fields["phone"],
@@ -159,7 +166,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     line = queue(day_entries + [entry], fields["practitioner"], fields["date"])
     line_position = position(entry, line)
 
-    logging.info(
+    logger.info(
         "JoinWaitlist: %s joined the line for %s on %s "
         "(position %s)",
         fields["phone"],

@@ -42,11 +42,15 @@ from datetime import date, datetime
 CASE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CASE_ROOT)
 
-from shared.config import config_warnings, validate_config  # noqa: E402
-from shared.notify import run_cutoff_reminders, send_bake_sheet  # noqa: E402
-from shared.orders import SYDNEY, amend_order, build_bake_sheet  # noqa: E402
-from shared.orders import validate_order  # noqa: E402
-from shared.store import InMemoryStore  # noqa: E402
+from shared.config import config_warnings, validate_config
+from shared.notify import run_cutoff_reminders, send_bake_sheet
+from shared.orders import (
+    SYDNEY,
+    amend_order,
+    build_bake_sheet,
+    validate_order,
+)
+from shared.store import InMemoryStore
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 

@@ -8,7 +8,6 @@ fix, not one failure per missing setting.
 """
 
 import pytest
-
 from shared.config import validate_config
 
 VALID = {

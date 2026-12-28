@@ -16,9 +16,10 @@ import json
 import logging
 
 import azure.functions as func
-
 from shared.orders import OrderError, validate_order
 from shared.store import IdempotencyConflict, get_store
+
+logger = logging.getLogger(__name__)
 
 
 def _json_response(body, status):
@@ -45,6 +46,6 @@ def main(req):
                        "message": "This idempotency_key was already used for a "
                                   "different order; use a new key for a new order."}}, 409)
 
-    logging.info("Order %s for %s on %s (%s)", stored["id"], stored["cafe_name"],
+    logger.info("Order %s for %s on %s (%s)", stored["id"], stored["cafe_name"],
                  stored["delivery_date"], "created" if created else "duplicate retry")
     return _json_response({**stored, "duplicate": not created}, 201 if created else 200)

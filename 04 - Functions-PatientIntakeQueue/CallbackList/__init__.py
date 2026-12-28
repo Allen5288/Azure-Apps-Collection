@@ -25,10 +25,9 @@ website's.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import azure.functions as func
-
 from shared.callbacks import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -36,6 +35,8 @@ from shared.callbacks import (
     validate_filters,
 )
 from shared.store import get_store
+
+logger = logging.getLogger(__name__)
 
 
 def _json(payload: dict, status_code: int) -> func.HttpResponse:
@@ -75,14 +76,14 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         if message.startswith("Partial Cosmos configuration"):
             # Configuration, not the caller's fault. The message
             # names the missing settings, never their values.
-            logging.error("CallbackList: %s", exc)
+            logger.error("CallbackList: %s", exc)
             return _json({"error": message}, 503)
         return _json({"error": message}, 400)
     except Exception:
         # Store unreachable, auth refused, and so on. Log the
         # detail server-side; return a plain error that cannot
         # leak a connection string or account detail.
-        logging.exception("CallbackList: could not read the intake store")
+        logger.exception("CallbackList: could not read the intake store")
         return _json(
             {"error": "could not read the callback list; check the function logs"},
             502,
@@ -90,14 +91,14 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
     report = build_callback_list(
         records,
-        now=datetime.now(timezone.utc),
+        now=datetime.now(UTC),
         priority=priority,
         route=route,
         due=due,
         limit=limit,
     )
     if report["overdue_count"]:
-        logging.warning(
+        logger.warning(
             "CallbackList: %s callback(s) overdue of %s matching",
             report["overdue_count"],
             report["total_matching"],

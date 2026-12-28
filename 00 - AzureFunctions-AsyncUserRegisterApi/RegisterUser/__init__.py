@@ -14,12 +14,12 @@ Azure — never commit the real values):
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import azure.functions as func
-from azure.cosmos import CosmosClient, exceptions as cosmos_exceptions
+from azure.cosmos import CosmosClient
+from azure.cosmos import exceptions as cosmos_exceptions
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
-
 from shared.models import (
     RegistrationRequest,
     UserRecord,
@@ -27,9 +27,17 @@ from shared.models import (
     registration_id_for,
 )
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -59,7 +67,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         email=registration.email,
         name=registration.name,
         idempotency_key=registration.idempotency_key,
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=datetime.now(UTC).isoformat(),
     )
 
     container = _cosmos_container()
@@ -68,9 +76,9 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     except cosmos_exceptions.CosmosResourceExistsError:
         # Same idempotency key retried: the record already exists.
         # Return the same 202 instead of creating a duplicate user.
-        logging.info("Duplicate registration for key %s — returning existing id", registration.idempotency_key)
+        logger.info("Duplicate registration for key %s — returning existing id", registration.idempotency_key)
     except cosmos_exceptions.CosmosHttpResponseError:
-        logging.exception("Cosmos DB write failed")
+        logger.exception("Cosmos DB write failed")
         return func.HttpResponse("Registration could not be saved.", status_code=500)
 
     message = ServiceBusMessage(json.dumps({"user_id": user_id, "email": record.email}))

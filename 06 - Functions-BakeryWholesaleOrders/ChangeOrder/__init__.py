@@ -29,9 +29,10 @@ import logging
 from datetime import date
 
 import azure.functions as func
-
 from shared.orders import OrderError, amend_order, cancel_order
 from shared.store import OrderVersionConflict, get_store
+
+logger = logging.getLogger(__name__)
 
 
 def _json_response(body, status):
@@ -96,7 +97,7 @@ def main(req):
             "This order changed while you were editing it. "
             "Read it again and retry your change.", 409)
 
-    logging.info("Order %s for %s on %s (%s)", updated["id"],
+    logger.info("Order %s for %s on %s (%s)", updated["id"],
                  updated["cafe_name"], updated["delivery_date"],
                  updated["status"] if changed else "unchanged")
     return _json_response({**updated, "changed": changed}, 200)

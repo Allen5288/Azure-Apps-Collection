@@ -18,8 +18,10 @@ from shared.notify import get_sender, run_cutoff_reminders
 from shared.orders import now_sydney
 from shared.store import get_store
 
+logger = logging.getLogger(__name__)
+
 
 def main(timer):
     summary = run_cutoff_reminders(get_store(), get_sender(), now_sydney())
-    logging.info("Cutoff reminders: %s", json.dumps(summary))
+    logger.info("Cutoff reminders: %s", json.dumps(summary))
     return summary

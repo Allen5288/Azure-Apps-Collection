@@ -9,7 +9,6 @@ December in Sydney, so the offset is +11:00 (AEDT).
 from datetime import datetime
 
 import pytest
-
 from shared.cancel import MAX_REASON_LEN, cancel_booking, parse_reason
 from shared.checkin import SYDNEY
 

@@ -10,7 +10,6 @@ cutoff, so last week's comparison day is Monday 2026-12-21.
 from datetime import date, datetime
 
 import pytest
-
 from shared.notify import (
     LogNotificationSender,
     WebhookNotificationSender,

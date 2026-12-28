@@ -25,18 +25,27 @@ import logging
 import os
 
 import azure.functions as func
-from azure.cosmos import CosmosClient, exceptions as cosmos_exceptions
+from azure.cosmos import CosmosClient
+from azure.cosmos import exceptions as cosmos_exceptions
+
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
 
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
 
 def _send_welcome_stub(name: str, email: str) -> None:
     """Stub sender: logs the welcome. Swap for a real email/push sender."""
-    logging.info(
+    logger.info(
         "Welcome sent to %s <%s> (stub — no email provider configured)",
         name,
         email,
@@ -58,7 +67,7 @@ def main(msg: func.ServiceBusMessage) -> None:
     body = json.loads(msg.get_body().decode("utf-8"))
     user_id = body.get("user_id")
     if not user_id:
-        logging.error("user_registered event without user_id — dropping: %s", body)
+        logger.error("user_registered event without user_id — dropping: %s", body)
         return
 
     container = _cosmos_container()
@@ -67,16 +76,16 @@ def main(msg: func.ServiceBusMessage) -> None:
     except cosmos_exceptions.CosmosResourceNotFoundError:
         # Permanent error: the user was never written. Retrying will
         # never help, so log it and drop the message (manual check).
-        logging.error("User %s not found — dropping message, needs manual check", user_id)
+        logger.error("User %s not found — dropping message, needs manual check", user_id)
         return
 
     if item.get("welcome_sent"):
         # Duplicate delivery (Service Bus delivers at-least-once):
         # the welcome already went out, so skip it.
-        logging.info("Welcome already sent to %s — duplicate delivery, skipping", user_id)
+        logger.info("Welcome already sent to %s — duplicate delivery, skipping", user_id)
         return
 
     send_welcome(item["name"], item["email"])
     item["welcome_sent"] = True
     container.replace_item(item=item["id"], body=item)
-    logging.info("Welcome sent and recorded for %s", user_id)
+    logger.info("Welcome sent and recorded for %s", user_id)
