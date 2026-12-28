@@ -135,6 +135,18 @@ Cafes order bread and pastries for tomorrow morning, and the whole business runs
 
 [📖 View Project Details](./06%20-%20Functions-BakeryWholesaleOrders/README.md)
 
+### 07 - Functions-ToolLibraryLoans
+
+**Technology Stack:** Python, Azure Functions (HTTP Trigger)
+
+**Architecture:** Loan desk for a neighbourhood tool library
+
+Members borrow drills, ladders and stand mixers from a desk open Wednesday to Sunday. Each tool is one physical asset with its own id, so availability is a yes/no question, never a drifting count. `BorrowTool` enforces the desk rules in order — tool in service, member not blocked by an overdue loan and under the three-tool limit, tool not already out, and a reservation queue that only its head may borrow past — with due dates rolling forward past the closed Monday and Tuesday, and an idempotency key so a retried request returns the same loan. `ReturnTool` charges late days at the category rate capped at the tool's replacement value and quarantines damaged tools; `ReserveTool` is the FIFO queue for popular tools; `Availability` is the public-safe view that never names who holds a tool.
+
+**Status:** Day 1 of 5 — catalogue, loan rules and four HTTP functions with an in-memory desk; Cosmos DB persistence, reminder timers, renewals/hold expiry and the deployment close follow over the next four days. No live Azure deploy has been run yet.
+
+[📖 View Project Details](./07%20-%20Functions-ToolLibraryLoans/README.md)
+
 ## 🚀 Getting Started
 
 Each project contains its own detailed README with specific setup instructions. Generally, you'll need:
