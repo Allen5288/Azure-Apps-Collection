@@ -8,7 +8,6 @@ clinic-hours boundary is, and when two appointments clash.
 from datetime import datetime
 
 import pytest
-
 from shared.confirm import confirm_booking, is_double_booked
 from shared.reminders import SYDNEY
 

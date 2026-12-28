@@ -30,13 +30,14 @@ lifecycle move it caused.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import azure.functions as func
-
 from shared.lifecycle import auto_resolve_alerts
 from shared.stock import validate_stock_record
 from shared.store import get_store
+
+logger = logging.getLogger(__name__)
 
 
 def _error(message: str, status: int) -> func.HttpResponse:
@@ -60,14 +61,14 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         return _error(str(exc), 422)
 
     store = get_store()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stored, created = store.upsert_stock(cleaned, now)
     auto_resolved = (
         auto_resolve_alerts(store, stored["sku"], now)
         if stored["status"] == "ok"
         else []
     )
-    logging.info(
+    logger.info(
         "RecordStock: %s %s, %d on hand (reorder at %d)",
         stored["sku"],
         stored["status"],

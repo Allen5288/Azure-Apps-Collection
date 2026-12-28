@@ -8,8 +8,8 @@ type, and names the thumbnails that will appear. Azure SDK calls
 are faked; nothing here touches a storage account.
 """
 
-import io
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -23,7 +23,7 @@ from PIL import Image
 PIPELINE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(PIPELINE_ROOT))
 
-import azure.functions as func  # noqa: E402
+import azure.functions as func
 
 _spec = importlib.util.spec_from_file_location(
     "upload_image",
@@ -32,7 +32,7 @@ _spec = importlib.util.spec_from_file_location(
 fn = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fn)
 
-from shared.upload import MAX_UPLOAD_BYTES  # noqa: E402
+from shared.upload import MAX_UPLOAD_BYTES
 
 
 class FakeBlobClient:

@@ -39,11 +39,11 @@ from datetime import date, datetime, time, timedelta
 CASE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CASE_ROOT)
 
-from shared.cancel import cancel_booking, parse_reason  # noqa: E402
-from shared.checkin import SYDNEY, check_in  # noqa: E402
-from shared.config import validate_config  # noqa: E402
-from shared.daysheet import day_sheet  # noqa: E402
-from shared.waitlist import (  # noqa: E402
+from shared.cancel import cancel_booking, parse_reason
+from shared.checkin import SYDNEY, check_in
+from shared.config import validate_config
+from shared.daysheet import day_sheet
+from shared.waitlist import (
     CANCELLED_FIELDS,
     claim,
     new_entry,

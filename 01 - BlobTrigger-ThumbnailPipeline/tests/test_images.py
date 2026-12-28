@@ -9,7 +9,6 @@ import io
 
 import pytest
 from PIL import Image
-
 from shared.images import (
     SIZES,
     make_thumbnail,

@@ -10,10 +10,9 @@ system fields stamped on so the tests prove they are
 stripped before records leave the store.
 """
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
-
 from shared.store import (
     CosmosStockStore,
     InMemoryStockStore,
@@ -24,7 +23,7 @@ from shared.store import (
     run_low_stock_check,
 )
 
-NOW = datetime(2026, 12, 20, 7, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 20, 7, 30, tzinfo=UTC)
 CHECK_DATE = date(2026, 12, 20)
 
 RECORD = {

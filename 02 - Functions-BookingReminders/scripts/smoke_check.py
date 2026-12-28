@@ -40,11 +40,11 @@ from datetime import datetime, timedelta
 CASE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CASE_ROOT)
 
-from shared.config import validate_config  # noqa: E402
-from shared.confirm import confirm_booking, is_double_booked  # noqa: E402
-from shared.reminders import SYDNEY, appointments_due, build_message  # noqa: E402
-from shared.report import renderReport  # noqa: E402
-from shared.sender import send_reminder  # noqa: E402
+from shared.config import validate_config
+from shared.confirm import confirm_booking, is_double_booked
+from shared.reminders import SYDNEY, appointments_due, build_message
+from shared.report import renderReport
+from shared.sender import send_reminder
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 

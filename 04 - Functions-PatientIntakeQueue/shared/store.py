@@ -33,6 +33,8 @@ from __future__ import annotations
 import logging
 import os
 
+logger = logging.getLogger(__name__)
+
 
 class InMemoryIntakeStore:
     """Dict-backed store with the same shape as the Cosmos one."""
@@ -70,7 +72,7 @@ class CosmosIntakeStore:
         self._container = container
 
     @classmethod
-    def from_env(cls, env: dict | None = None) -> "CosmosIntakeStore":
+    def from_env(cls, env: dict | None = None) -> CosmosIntakeStore:
         env = os.environ if env is None else env
         # Lazy import: azure-cosmos is a runtime dependency in
         # Azure, not something local tests should require.
@@ -143,7 +145,7 @@ def get_store(env: dict | None = None):
     env = os.environ if env is None else env
     present = [name for name in COSMOS_SETTINGS if env.get(name, "").strip()]
     if not present:
-        logging.warning(
+        logger.warning(
             "No Cosmos settings present; intake records are held "
             "in memory only and will not survive a restart."
         )

@@ -14,10 +14,9 @@ import json
 import os
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-
 from shared.poison import (
     MAX_PEEK,
     build_report,
@@ -29,7 +28,7 @@ from shared.poison import (
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-NOW = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
 
 ENVELOPE = {
     "version": 1,
@@ -64,8 +63,8 @@ class FakeMessage:
         self.content = content
         self.id = message_id
         self.dequeue_count = dequeue_count
-        self.inserted_on = datetime(2026, 12, 15, 23, 5, tzinfo=timezone.utc)
-        self.expires_on = datetime(2026, 12, 22, 23, 5, tzinfo=timezone.utc)
+        self.inserted_on = datetime(2026, 12, 15, 23, 5, tzinfo=UTC)
+        self.expires_on = datetime(2026, 12, 22, 23, 5, tzinfo=UTC)
 
 
 class FakeQueueClient:
@@ -272,7 +271,7 @@ def test_real_parser_diagnoses_a_stuck_message():
 
 def _install_azure_stub_if_needed():
     try:
-        import azure.functions  # noqa: F401
+        import azure.functions
 
         return
     except ImportError:

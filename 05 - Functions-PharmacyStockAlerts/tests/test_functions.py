@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
 def _install_azure_stub_if_needed():
     try:
-        import azure.functions  # noqa: F401
+        import azure.functions
 
         return
     except ImportError:
@@ -65,9 +65,8 @@ def _install_azure_stub_if_needed():
 
 
 _install_azure_stub_if_needed()
-import azure.functions as func  # noqa: E402
-
-from shared.store import get_store, reset_store  # noqa: E402
+import azure.functions as func
+from shared.store import get_store, reset_store
 
 
 def _load(name, folder):

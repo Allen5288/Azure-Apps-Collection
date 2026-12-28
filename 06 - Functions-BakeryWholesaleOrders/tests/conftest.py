@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 if "azure.functions" not in sys.modules:
     try:
-        import azure.functions  # noqa: F401
+        import azure.functions
     except ImportError:
         azure = types.ModuleType("azure")
         functions = types.ModuleType("azure.functions")

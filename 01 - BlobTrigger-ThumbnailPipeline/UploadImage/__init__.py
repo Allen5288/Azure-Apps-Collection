@@ -31,15 +31,21 @@ import os
 
 import azure.functions as func
 from azure.storage.blob import BlobServiceClient, ContentSettings
-
 from shared.images import SIZES, thumbnail_name
 from shared.upload import validate_upload
 
+logger = logging.getLogger(__name__)
+
+_blob_client_cache = {}
+
 
 def _blob_service_client():
-    return BlobServiceClient.from_connection_string(
-        os.environ["STORAGE_CONNECTION"]
-    )
+    conn = os.environ["STORAGE_CONNECTION"]
+    client = _blob_client_cache.get(conn)
+    if client is None:
+        client = BlobServiceClient.from_connection_string(conn)
+        _blob_client_cache[conn] = client
+    return client
 
 
 def _error(status: int, code: str, message: str) -> func.HttpResponse:
@@ -75,7 +81,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         overwrite=True,
         content_settings=ContentSettings(content_type=content_type.split(";")[0].strip().lower()),
     )
-    logging.info("Upload received: %s (%d bytes) -> %s", clean_name, len(data), container)
+    logger.info("Upload received: %s (%d bytes) -> %s", clean_name, len(data), container)
     return func.HttpResponse(
         json.dumps(
             {

@@ -34,7 +34,7 @@ decision is stored on the record so the desk can see why.
 """
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 DUPLICATE_WINDOW = timedelta(hours=72)
 SIMILARITY_THRESHOLD = 0.6
@@ -95,7 +95,7 @@ def _submitted_at(record: dict) -> datetime | None:
     except (TypeError, ValueError):
         return None
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     return moment
 
 

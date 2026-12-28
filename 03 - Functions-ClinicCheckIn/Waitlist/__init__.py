@@ -48,15 +48,22 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.checkin import SYDNEY
 from shared.config import validate_config
 from shared.daysheet import resolve_day
 from shared.waitlist import waitlist_view
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -78,7 +85,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("Waitlist: %s", exc)
+        logger.error("Waitlist: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     practitioner = req.params.get("practitioner")

@@ -17,7 +17,7 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared.reminders import SYDNEY  # noqa: E402
+from shared.reminders import SYDNEY
 
 _spec = importlib.util.spec_from_file_location(
     "send_reminders",

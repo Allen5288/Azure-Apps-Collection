@@ -16,12 +16,21 @@ import logging
 import os
 
 import azure.functions as func
-from azure.cosmos import CosmosClient, exceptions as cosmos_exceptions
+from azure.cosmos import CosmosClient
+from azure.cosmos import exceptions as cosmos_exceptions
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
+
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
 
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -29,7 +38,7 @@ def _cosmos_container():
 def main(msg: func.ServiceBusMessage) -> None:
     body = json.loads(msg.get_body().decode("utf-8"))
     user_id = body["user_id"]
-    logging.info("Processing registration %s", user_id)
+    logger.info("Processing registration %s", user_id)
 
     container = _cosmos_container()
     try:
@@ -37,13 +46,13 @@ def main(msg: func.ServiceBusMessage) -> None:
     except cosmos_exceptions.CosmosResourceNotFoundError:
         # Permanent error: the user was never written. Retrying will
         # never help, so log it and drop the message (manual check).
-        logging.error("User %s not found — dropping message, needs manual check", user_id)
+        logger.error("User %s not found — dropping message, needs manual check", user_id)
         return
 
     if item.get("status") == "active":
         # Duplicate delivery (Service Bus delivers at-least-once):
         # the work is already done, so skip it.
-        logging.info("User %s already active — duplicate delivery, skipping", user_id)
+        logger.info("User %s already active — duplicate delivery, skipping", user_id)
         return
 
     item["status"] = "active"
@@ -56,4 +65,4 @@ def main(msg: func.ServiceBusMessage) -> None:
         with client.get_topic_sender(os.environ["SERVICE_BUS_TOPIC"]) as sender:
             sender.send_messages(event)
 
-    logging.info("User %s active; welcome event published", user_id)
+    logger.info("User %s active; welcome event published", user_id)

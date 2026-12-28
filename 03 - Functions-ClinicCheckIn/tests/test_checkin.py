@@ -6,10 +6,9 @@ too early, too late). All times are December in Sydney, so the
 offset is +11:00 (AEDT).
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
-
 from shared.checkin import (
     SYDNEY,
     check_in,

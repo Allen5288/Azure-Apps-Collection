@@ -7,8 +7,8 @@ drops an undecodable blob instead of retrying it forever. Azure SDK
 calls are faked; nothing here touches a storage account.
 """
 
-import io
 import importlib.util
+import io
 import os
 
 import pytest

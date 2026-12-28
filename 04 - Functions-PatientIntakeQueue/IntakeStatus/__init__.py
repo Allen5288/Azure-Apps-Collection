@@ -12,8 +12,9 @@ import json
 import logging
 
 import azure.functions as func
-
 from shared.store import get_store, public_status
+
+logger = logging.getLogger(__name__)
 
 
 def main(req: func.HttpRequest) -> func.HttpResponse:
@@ -28,7 +29,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
     record = get_store().get_by_id(intake_id)
     if record is None:
-        logging.info("IntakeStatus: %s not stored yet", intake_id)
+        logger.info("IntakeStatus: %s not stored yet", intake_id)
         return func.HttpResponse(
             json.dumps(
                 {

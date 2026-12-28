@@ -18,13 +18,13 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared.report import (  # noqa: E402
+from shared.reminders import SYDNEY
+from shared.report import (
     Report,
     bookingsNeedingFollowUp,
     noShowRate,
     renderReport,
 )
-from shared.reminders import SYDNEY  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "report_no_shows",

@@ -7,12 +7,12 @@ seam day 2 will put Cosmos DB behind, so these tests are
 written against the interface, not the dicts.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from shared.stock import validate_stock_record
 from shared.store import InMemoryStockStore, run_low_stock_check
 
-NOW = datetime(2026, 12, 19, 7, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 19, 7, 30, tzinfo=UTC)
 CHECK_DATE = date(2026, 12, 19)
 
 
@@ -75,12 +75,34 @@ def test_rerunning_the_same_day_check_creates_no_duplicates():
 
 
 def test_next_day_check_alerts_again_if_still_low():
+    from shared.lifecycle import transition
+
     store = InMemoryStockStore()
     _add(store, "LOW-1", 6, 10)
 
-    run_low_stock_check(store, CHECK_DATE, NOW)
-    tomorrow = run_low_stock_check(
+    first = run_low_stock_check(store, CHECK_DATE, NOW)
+    # While the Day 1 alert is still active, the next-day run suppresses
+    # duplicates and escalates the open alert instead of double-alerting.
+    while_active = run_low_stock_check(
         store, CHECK_DATE + timedelta(days=1), NOW + timedelta(days=1)
+    )
+    assert while_active["alerts_created"] == 0
+    assert while_active["alerts_suppressed_active"] == 1
+    assert while_active["alerts_escalated"] == 1
+    assert len(store.list_alerts()) == 1
+
+    # Once that alert is resolved, a line that is still low alerts again.
+    resolved, changed = transition(
+        store.get_alert(first["alerts"][0]["id"]),
+        "resolve",
+        "pharmacist",
+        NOW + timedelta(days=1),
+    )
+    assert changed is True
+    store.update_alert(resolved)
+
+    tomorrow = run_low_stock_check(
+        store, CHECK_DATE + timedelta(days=2), NOW + timedelta(days=2)
     )
     assert tomorrow["alerts_created"] == 1
     assert len(store.list_alerts()) == 2

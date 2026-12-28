@@ -59,14 +59,21 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.checkin import SYDNEY
 from shared.config import validate_config
 from shared.waitlist import CANCELLED_FIELDS, claim
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -110,7 +117,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("ClaimWaitlist: %s", exc)
+        logger.error("ClaimWaitlist: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     waitlist_id = req.route_params.get("waitlistId")
@@ -147,7 +154,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         booking = None
         if entry.get("offered_booking_id"):
             booking = _read_by_id(container, entry["offered_booking_id"])
-        logging.info(
+        logger.info(
             "ClaimWaitlist: %s already claimed at %s",
             waitlist_id,
             entry.get("claimed_at", ""),
@@ -173,7 +180,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
         booking.pop(field, None)
     container.replace_item(item=booking["id"], body=booking)
 
-    logging.info(
+    logger.info(
         "ClaimWaitlist: %s claimed slot %s for %s at %s",
         waitlist_id,
         booking["id"],

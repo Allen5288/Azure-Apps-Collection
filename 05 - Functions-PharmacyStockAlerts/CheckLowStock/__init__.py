@@ -35,9 +35,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import azure.functions as func
-
 from shared.notify import get_sender, notify_after_check
 from shared.store import get_store, run_low_stock_check
+
+logger = logging.getLogger(__name__)
 
 SYDNEY = ZoneInfo("Australia/Sydney")
 
@@ -45,7 +46,7 @@ SYDNEY = ZoneInfo("Australia/Sydney")
 def main(mytimer: func.TimerRequest) -> None:
     """Timer trigger: raise today's low-stock alerts, once each."""
     if mytimer.past_due:
-        logging.warning("CheckLowStock is running late (past_due)")
+        logger.warning("CheckLowStock is running late (past_due)")
 
     now = datetime.now(SYDNEY)
     store = get_store()
@@ -55,7 +56,7 @@ def main(mytimer: func.TimerRequest) -> None:
     )
 
     for alert in summary["alerts"]:
-        logging.info(
+        logger.info(
             "Low stock: %s (%s) %s, %d on hand, reorder at %d, "
             "suggested order %d",
             alert["sku"],
@@ -65,7 +66,7 @@ def main(mytimer: func.TimerRequest) -> None:
             alert["reorder_point"],
             alert["suggested_order_quantity"],
         )
-    logging.info(
+    logger.info(
         "CheckLowStock %s: %d lines checked, %d needing order, "
         "%d alerts created, %d suppressed as same-day duplicates, "
         "%d suppressed by an active earlier alert, "
@@ -81,12 +82,12 @@ def main(mytimer: func.TimerRequest) -> None:
         summary["alerts_escalated"],
     )
     for alert in summary["escalated_alerts"]:
-        logging.warning(
+        logger.warning(
             "Escalated: %s (%s) state %s, raised %s, level %d",
             alert["sku"], alert["name"], alert["state"],
             alert["check_date"], alert["escalation_level"],
         )
-    logging.info(
+    logger.info(
         "CheckLowStock notification: sent=%s channel=%s %s",
         notification["sent"],
         notification["channel"],

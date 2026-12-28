@@ -14,7 +14,7 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared import sender  # noqa: E402
+from shared import sender
 
 
 class FakeSmsClient:

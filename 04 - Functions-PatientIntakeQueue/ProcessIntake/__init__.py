@@ -27,21 +27,22 @@ Failure behaviour is the point of the queue:
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 
 import azure.functions as func
-
 from shared.duplicates import find_duplicate, mark_duplicate
 from shared.intake import process_message
 from shared.store import get_store
+
+logger = logging.getLogger(__name__)
 
 
 def main(msg: func.QueueMessage) -> None:
     """Queue trigger: triage one intake enquiry."""
     try:
-        record = process_message(msg.get_body(), datetime.now(timezone.utc))
+        record = process_message(msg.get_body(), datetime.now(UTC))
     except ValueError as exc:
-        logging.error(
+        logger.error(
             "ProcessIntake: unprocessable message (dequeue %s): %s",
             msg.dequeue_count,
             exc,
@@ -60,7 +61,7 @@ def main(msg: func.QueueMessage) -> None:
     match = find_duplicate(record, store.list_by_phone(record["phone"]))
     if match is not None:
         record = mark_duplicate(record, match)
-        logging.info(
+        logger.info(
             "ProcessIntake: %s is a %s duplicate of %s "
             "(similarity %s); stored off the callback list",
             record["intake_id"],
@@ -77,7 +78,7 @@ def main(msg: func.QueueMessage) -> None:
     store.upsert(record)
 
     if match is None:
-        logging.info(
+        logger.info(
             "ProcessIntake: %s triaged %s -> %s, callback by %s",
             record["intake_id"],
             record["priority"],

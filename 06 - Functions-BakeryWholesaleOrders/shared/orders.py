@@ -195,7 +195,7 @@ def _price(lines):
     delivery_fee = 0 if subtotal >= FREE_DELIVERY_FROM_CENTS else DELIVERY_FEE_CENTS
     total = subtotal + delivery_fee
     # Prices are GST-inclusive, so the GST component is total / 11.
-    gst = int((Decimal(total) / Decimal(11)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    gst = int((Decimal(total) / Decimal(11)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     return subtotal, delivery_fee, total, gst
 
 

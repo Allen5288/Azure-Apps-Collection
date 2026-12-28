@@ -11,7 +11,6 @@ delivery still open instead of losing the order.
 from datetime import date, datetime
 
 import pytest
-
 from shared.orders import (
     SYDNEY,
     OrderError,

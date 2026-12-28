@@ -23,8 +23,9 @@ import json
 import logging
 
 import azure.functions as func
-
 from shared.poison import MAX_PEEK, fetch_poison_report
+
+logger = logging.getLogger(__name__)
 
 
 def _json(payload: dict, status_code: int) -> func.HttpResponse:
@@ -59,20 +60,20 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     except ValueError as exc:
         # Configuration, e.g. AzureWebJobsStorage missing. The
         # message names the setting, never its value.
-        logging.error("PoisonReport: %s", exc)
+        logger.error("PoisonReport: %s", exc)
         return _json({"error": str(exc)}, 503)
     except Exception:
         # Storage unreachable, auth refused, and so on. Log the
         # detail server-side; return a plain error that cannot
         # leak a connection string or account detail.
-        logging.exception("PoisonReport: could not read the poison queue")
+        logger.exception("PoisonReport: could not read the poison queue")
         return _json(
             {"error": "could not read the poison queue; check the function logs"},
             502,
         )
 
     if report["action_required"]:
-        logging.warning(
+        logger.warning(
             "PoisonReport: %s message(s) in %s need action: %s",
             report["peeked_count"],
             report["queue"],

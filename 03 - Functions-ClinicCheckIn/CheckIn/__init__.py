@@ -55,13 +55,20 @@ from datetime import datetime
 
 import azure.functions as func
 from azure.cosmos import CosmosClient
-
 from shared.checkin import SYDNEY, check_in
 from shared.config import validate_config
 
+logger = logging.getLogger(__name__)
+
+_cosmos_client_cache = {}
+
 
 def _cosmos_container():
-    client = CosmosClient(os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    key = (os.environ["COSMOS_ENDPOINT"], os.environ["COSMOS_KEY"])
+    client = _cosmos_client_cache.get(key)
+    if client is None:
+        client = CosmosClient(*key)
+        _cosmos_client_cache[key] = client
     db = client.get_database_client(os.environ["COSMOS_DATABASE"])
     return db.get_container_client(os.environ["COSMOS_CONTAINER"])
 
@@ -90,7 +97,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         validate_config()
     except ValueError as exc:
-        logging.error("CheckIn: %s", exc)
+        logger.error("CheckIn: %s", exc)
         return _error(f"server configuration error: {exc}", 500)
 
     booking_id = req.route_params.get("bookingId")
@@ -128,7 +135,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
     # with the stored document — the attendance record is not
     # rewritten, and the original check-in time stands.
     if document.get("attended"):
-        logging.info(
+        logger.info(
             "CheckIn: %s already checked in at %s",
             booking_id,
             document.get("checked_in_at", ""),
@@ -142,7 +149,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
     document.update(attendance)
     container.replace_item(item=document["id"], body=document)
-    logging.info(
+    logger.info(
         "CheckIn: %s checked in (%s) at %s",
         booking_id,
         attendance["check_in_status"],

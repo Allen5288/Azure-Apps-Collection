@@ -8,12 +8,12 @@ is not tested here; it is one list call per container, and the
 report's value is in the decision, not the listing.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from report import find_unprocessed, format_report
 
-NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 
 
 def _blob(name, age_minutes):

@@ -73,6 +73,8 @@ import logging
 import os
 import threading
 
+logger = logging.getLogger(__name__)
+
 # Environment variables (app settings in Azure, values in
 # local.settings.json locally). All four are required
 # together: database and container are named explicitly so a
@@ -433,14 +435,14 @@ def get_store(env=None):
         settings = cosmos_settings(env)
         if settings:
             _store = build_cosmos_store(settings)
-            logging.info(
+            logger.info(
                 "Using Cosmos DB order store: database %s, "
                 "container %s, partition /delivery_date.",
                 settings["database"],
                 settings["container"],
             )
         else:
-            logging.warning(
+            logger.warning(
                 "Using the in-memory order store: orders vanish on "
                 "restart and are not shared between instances. "
                 "Local runs and tests only."

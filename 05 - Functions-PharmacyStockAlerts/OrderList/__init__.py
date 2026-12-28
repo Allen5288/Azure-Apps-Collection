@@ -23,7 +23,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import azure.functions as func
-
 from shared.orderlist import order_list_response
 from shared.store import get_store
 

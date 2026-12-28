@@ -24,7 +24,7 @@ import pytest
 CASE_ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(CASE_ROOT))
 
-from shared.checkin import SYDNEY  # noqa: E402
+from shared.checkin import SYDNEY
 
 _spec = importlib.util.spec_from_file_location(
     "check_in",

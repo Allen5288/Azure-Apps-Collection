@@ -21,7 +21,7 @@ tells a patient what their condition is.
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -150,7 +150,7 @@ def build_message(cleaned: dict, intake_id: str, submitted_at: datetime) -> dict
     return {
         "version": MESSAGE_VERSION,
         "intake_id": intake_id,
-        "submitted_at": submitted_at.astimezone(timezone.utc).isoformat(),
+        "submitted_at": submitted_at.astimezone(UTC).isoformat(),
         "idempotency_key": idempotency_key(cleaned),
         "intake": cleaned,
     }
@@ -278,5 +278,5 @@ def process_message(body, processed_at: datetime) -> dict:
         "callback_by": callback_by(decision["priority"], submitted_at).isoformat(),
         "triage_reasons": decision["triage_reasons"],
         "submitted_at": envelope["submitted_at"],
-        "processed_at": processed_at.astimezone(timezone.utc).isoformat(),
+        "processed_at": processed_at.astimezone(UTC).isoformat(),
     }

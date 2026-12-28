@@ -9,7 +9,6 @@ check — the reminders case has those, this one does not.
 """
 
 import pytest
-
 from shared.config import validate_config
 
 

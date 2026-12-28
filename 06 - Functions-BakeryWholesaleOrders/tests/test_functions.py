@@ -9,12 +9,11 @@ import json
 from datetime import datetime, timedelta
 
 import azure.functions as func
-import pytest
-
 import BakeSheet
 import ChangeOrder
 import CutoffReminder
 import GetOrder
+import pytest
 import SubmitOrder
 from shared.notify import LogNotificationSender
 from shared.orders import SYDNEY, earliest_delivery

@@ -23,10 +23,12 @@ from __future__ import annotations
 import logging
 import os
 
+logger = logging.getLogger(__name__)
+
 
 def _send_log(phone: str, message: str) -> None:
     """Stub sender: logs the reminder. No SMS provider configured."""
-    logging.info(
+    logger.info(
         "Reminder to %s (log sender — no SMS provider configured): %s",
         phone,
         message,
@@ -74,7 +76,7 @@ def _send_acs(phone: str, message: str, client=None) -> None:
     # against azure-communication-sms 1.1.0. `to` takes one number
     # here; one reminder, one patient, one text.
     client.send(from_=from_number, to=phone, message=message)
-    logging.info("Reminder SMS sent to %s via Communication Services", phone)
+    logger.info("Reminder SMS sent to %s via Communication Services", phone)
 
 
 def send_reminder(phone: str, message: str) -> None:

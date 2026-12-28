@@ -35,17 +35,17 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 CASE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CASE_ROOT)
 
-from shared.callbacks import build_callback_list  # noqa: E402
-from shared.config import validate_config  # noqa: E402
-from shared.duplicates import find_duplicate, mark_duplicate  # noqa: E402
-from shared.intake import build_message, process_message, validate_intake  # noqa: E402
-from shared.poison import diagnose_message  # noqa: E402
-from shared.store import InMemoryIntakeStore, public_status  # noqa: E402
+from shared.callbacks import build_callback_list
+from shared.config import validate_config
+from shared.duplicates import find_duplicate, mark_duplicate
+from shared.intake import build_message, process_message, validate_intake
+from shared.poison import diagnose_message
+from shared.store import InMemoryIntakeStore, public_status
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 
@@ -95,7 +95,7 @@ def _dry_run() -> str:
     """Urgent + routine enquiries, a resubmission, the callback
     list, and a poison diagnosis — all offline, fixed clock."""
     # Friday 2026-12-18 09:00 Sydney = 2026-12-17 22:00 UTC.
-    submitted = datetime(2026, 12, 17, 22, 0, tzinfo=timezone.utc)
+    submitted = datetime(2026, 12, 17, 22, 0, tzinfo=UTC)
     store = InMemoryIntakeStore()
 
     urgent = _process(
