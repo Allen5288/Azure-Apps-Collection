@@ -11,7 +11,7 @@ from datetime import date
 
 import azure.functions as func
 
-from shared.loans import DESK, LoanError
+from shared.loans import LoanError, get_desk
 
 
 def _json_response(body, status):
@@ -35,7 +35,7 @@ def main(req):
     try:
         # WEBSITE_TIME_ZONE=Australia/Sydney makes date.today() the
         # library's local date in Azure; see README.
-        loan, created = DESK.borrow(payload, date.today())
+        loan, created = get_desk().borrow(payload, date.today())
     except LoanError as err:
         return _error(err)
     logging.info("Loan %s: %s to member %s, due %s (%s)",

@@ -137,13 +137,13 @@ Cafes order bread and pastries for tomorrow morning, and the whole business runs
 
 ### 07 - Functions-ToolLibraryLoans
 
-**Technology Stack:** Python, Azure Functions (HTTP Trigger)
+**Technology Stack:** Python, Azure Functions (HTTP Trigger), Cosmos DB
 
 **Architecture:** Loan desk for a neighbourhood tool library
 
-Members borrow drills, ladders and stand mixers from a desk open Wednesday to Sunday. Each tool is one physical asset with its own id, so availability is a yes/no question, never a drifting count. `BorrowTool` enforces the desk rules in order — tool in service, member not blocked by an overdue loan and under the three-tool limit, tool not already out, and a reservation queue that only its head may borrow past — with due dates rolling forward past the closed Monday and Tuesday, and an idempotency key so a retried request returns the same loan. `ReturnTool` charges late days at the category rate capped at the tool's replacement value and quarantines damaged tools; `ReserveTool` is the FIFO queue for popular tools; `Availability` is the public-safe view that never names who holds a tool.
+Members borrow drills, ladders and stand mixers from a desk open Wednesday to Sunday. Each tool is one physical asset with its own id, so availability is a yes/no question, never a drifting count. `BorrowTool` enforces the desk rules in order — tool in service, member not blocked by an overdue loan and under the three-tool limit, tool not already out, and a reservation queue that only its head may borrow past — with due dates rolling forward past the closed Monday and Tuesday, and an idempotency key so a retried request returns the same loan. `ReturnTool` charges late days at the category rate capped at the tool's replacement value and quarantines damaged tools; `ReserveTool` is the FIFO queue for popular tools; `Availability` is the public-safe view that never names who holds a tool; `MemberLoans` is the desk's view of one member, active loans with overdue flags plus returned history. Loans persist in Cosmos DB behind the desk interface, partitioned by a synthetic `/pk` — `member#<id>` for loans, `asset#<id>` for each tool's queue and state — so a member's loans and a tool's queue each read one partition, and claiming a tool is an etag-conditional replace two racing borrows cannot both win.
 
-**Status:** Day 1 of 5 — catalogue, loan rules and four HTTP functions with an in-memory desk; Cosmos DB persistence, reminder timers, renewals/hold expiry and the deployment close follow over the next four days. No live Azure deploy has been run yet.
+**Status:** Day 2 of 5 — day 1 catalogue, loan rules and four HTTP functions; day 2 Cosmos DB persistence (all-or-nothing configuration, no silent in-memory fallback) and the member-loans lookup. Reminder timers, renewals/hold expiry and the deployment close follow over the next three days. No live Azure deploy has been run yet.
 
 [📖 View Project Details](./07%20-%20Functions-ToolLibraryLoans/README.md)
 

@@ -1,4 +1,4 @@
-"""Day 1 HTTP wrappers, via the azure.functions shim in conftest."""
+"""HTTP wrappers, via the azure.functions shim in conftest."""
 
 import importlib.util
 import json
@@ -32,9 +32,12 @@ class FakeRequest:
 
 @pytest.fixture(autouse=True)
 def fresh_desk(monkeypatch):
-    # Functions loaded inside a test do `from shared.loans import DESK`,
-    # so swapping the module attribute gives each test a clean desk.
-    monkeypatch.setattr(loans_module, "DESK", LoanDesk())
+    # Functions loaded inside a test do
+    # `from shared.loans import get_desk`, so swapping the module
+    # attribute gives each test a clean in-memory desk.
+    desk = LoanDesk()
+    monkeypatch.setattr(loans_module, "get_desk", lambda: desk)
+    return desk
 
 
 def body(response):
@@ -96,3 +99,26 @@ def test_bad_json_and_rule_rejections_carry_codes(fresh_desk):
     missing = availability.main(FakeRequest())
     assert missing.status_code == 400
     assert body(missing)["error"]["code"] == "missing_asset_id"
+
+
+def test_member_loans_lookup(fresh_desk):
+    borrow = load_function("BorrowTool")
+    borrow.main(FakeRequest(json.dumps({
+        "member_id": "M-100", "asset_id": "DRILL-01",
+        "contact_email": "m-100@example.com"})))
+
+    lookup = load_function("MemberLoans")
+    response = lookup.main(FakeRequest(params={"member_id": "M-100"}))
+    assert response.status_code == 200
+    view = body(response)
+    assert view["member_id"] == "M-100"
+    assert view["active_loan_count"] == 1
+    assert view["active_loans"][0]["asset_id"] == "DRILL-01"
+    assert view["blocked_by_overdue"] is False
+
+    # Unknown member: empty history, not a 404. Missing id: 400.
+    empty = body(lookup.main(FakeRequest(params={"member_id": "M-NEW"})))
+    assert empty["active_loans"] == []
+    missing = lookup.main(FakeRequest())
+    assert missing.status_code == 400
+    assert body(missing)["error"]["code"] == "missing_member_id"
