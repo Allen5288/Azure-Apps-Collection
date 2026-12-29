@@ -1,4 +1,4 @@
-"""Loan desk rules for the tool library, with an in-memory desk.
+"""Loan desk rules for the tool library.
 
 The library is open Wednesday to Sunday and closed Monday and Tuesday,
 so a due date that lands on a closed day rolls forward to Wednesday --
@@ -21,16 +21,23 @@ Rules enforced here, in the order a desk volunteer would check them:
 - reservations are a FIFO queue per tool, and only make sense while
   the tool is unavailable -- if it is on the shelf, borrow it.
 
-Persistence arrives on day 2 behind this same shape; today the desk is
-in-memory, which is fine for local runs and tests and is stated as a
-limit in the README rather than hidden.
+Day 2 moved the state behind ``shared/store.py``: the desk holds no
+loans itself, it reads and writes through the store, so Cosmos DB in
+Azure and memory in tests run exactly the same rules. Claiming a
+tool, joining its queue and clearing it on return all replace the
+tool's asset-state document under an etag condition; losing that
+race is a 409 the caller can retry, never one drill promised to two
+members. See ``shared/store.py`` for the partition layout.
 """
 
+import copy
+import logging
 import re
 import uuid
 from datetime import date, timedelta
 
 from shared.catalogue import ASSETS, get_asset, loan_terms
+from shared.store import InMemoryStore, StoreConflict, get_store
 
 MAX_ACTIVE_LOANS = 3
 # Monday=0 ... Sunday=6. Closed Monday and Tuesday.
@@ -91,27 +98,46 @@ def _require_asset(payload):
     return asset_id.strip().upper(), asset
 
 
-class LoanDesk:
-    """In-memory loan desk. One instance per process (day 1)."""
+def _public(loan):
+    """A loan as the desk hands it out.
 
-    def __init__(self):
-        self.loans = {}          # loan_id -> loan dict
-        self.reservations = {}   # asset_id -> [reservation dict, FIFO]
-        self.out_of_service = {}  # asset_id -> reason
-        self._by_idempotency_key = {}
+    The idempotency key is stored on the loan document so a retry
+    can find it, but it is request bookkeeping, not part of the
+    loan, so it never leaves in a response.
+    """
+    return {key: copy.deepcopy(value) for key, value in loan.items()
+            if key != "idempotency_key"}
+
+
+def _concurrent(asset):
+    return LoanError(
+        "concurrent_update",
+        f"{asset['name']} was just updated by another desk request; "
+        "check availability and try again.",
+        status=409)
+
+
+class LoanDesk:
+    """The desk rules over a store (Cosmos DB, or memory locally)."""
+
+    def __init__(self, store=None):
+        self.store = store if store is not None else InMemoryStore()
 
     # -- queries -----------------------------------------------------
 
+    def _active_loan(self, state):
+        if not state["active_loan_id"]:
+            return None
+        return self.store.get_loan(state["active_loan_id"],
+                                   state["active_member_id"])
+
     def active_loan_for(self, asset_id):
-        for loan in self.loans.values():
-            if loan["asset_id"] == asset_id and loan["status"] == "active":
-                return loan
-        return None
+        loan = self._active_loan(self.store.get_asset_state(asset_id))
+        return _public(loan) if loan else None
 
     def active_loans_of(self, member_id):
-        return [loan for loan in self.loans.values()
-                if loan["member_id"] == member_id
-                and loan["status"] == "active"]
+        return [_public(loan) for loan in self.store.loans_of(member_id)
+                if loan["status"] == "active"]
 
     def availability(self, asset_id, today=None):
         asset = get_asset(asset_id)
@@ -120,9 +146,10 @@ class LoanDesk:
                             f"No tool with id {asset_id!r} in the catalogue.",
                             status=404)
         asset_id = asset_id.strip().upper()
-        queue = self.reservations.get(asset_id, [])
-        loan = self.active_loan_for(asset_id)
-        if asset_id in self.out_of_service:
+        state = self.store.get_asset_state(asset_id)
+        queue = state["queue"]
+        loan = self._active_loan(state)
+        if state["out_of_service"]:
             status = "out_of_service"
         elif loan is not None:
             status = "on_loan"
@@ -141,20 +168,58 @@ class LoanDesk:
             "reservation_queue_length": len(queue),
         }
 
+    def member_loans(self, member_id, today):
+        """Everything the desk knows about one member's borrowing.
+
+        Active loans first (soonest due first), each flagged if it
+        is already overdue and what the late fee has reached so far,
+        then returned loans newest first. There is no member
+        registry yet -- a member is a bare id the desk types in -- so
+        an unknown member is an empty history, not a 404: the desk
+        cannot tell a new member from a mistyped id, and pretending
+        otherwise would invent a registry this case does not have.
+        """
+        if not isinstance(member_id, str) or not member_id.strip():
+            raise LoanError("missing_member_id", "member_id is required.")
+        member_id = member_id.strip()
+        active, returned = [], []
+        for loan in self.store.loans_of(member_id):
+            view = _public(loan)
+            if loan["status"] == "active":
+                due = date.fromisoformat(loan["due_date"])
+                late_days, fee = late_fee_cents(
+                    ASSETS[loan["asset_id"]], due, today)
+                view["overdue"] = due < today
+                view["late_days_so_far"] = late_days
+                view["late_fee_cents_so_far"] = fee
+                active.append(view)
+            else:
+                returned.append(view)
+        active.sort(key=lambda loan: (loan["due_date"], loan["asset_id"]))
+        returned.sort(key=lambda loan: (loan["returned_on"] or "",
+                                        loan["borrowed_on"]),
+                      reverse=True)
+        return {
+            "member_id": member_id,
+            "active_loans": active,
+            "returned_loans": returned,
+            "active_loan_count": len(active),
+            "loan_limit": MAX_ACTIVE_LOANS,
+            "blocked_by_overdue": any(loan["overdue"] for loan in active),
+        }
+
     def overdue_loans(self, today):
         overdue = []
-        for loan in self.loans.values():
-            if loan["status"] != "active":
-                continue
+        for loan in self.store.active_loans():
             due = date.fromisoformat(loan["due_date"])
             if due < today:
                 asset = ASSETS[loan["asset_id"]]
                 late_days, fee = late_fee_cents(asset, due, today)
-                overdue.append({**loan, "late_days": late_days,
+                overdue.append({**_public(loan), "late_days": late_days,
                                 "late_fee_cents_so_far": fee})
         return sorted(overdue, key=lambda loan: loan["due_date"])
 
-    # -- commands ----------------------------------------------------
+    # -- commands ------------------------------------------------------
 
     def borrow(self, payload, today):
         if not isinstance(payload, dict):
@@ -167,7 +232,7 @@ class LoanDesk:
             if not isinstance(key, str) or not key.strip():
                 raise LoanError("bad_idempotency_key",
                                 "idempotency_key must be a non-empty string.")
-            seen = self._by_idempotency_key.get(key.strip())
+            seen = self.store.find_by_idempotency_key(key.strip())
             if seen is not None:
                 if (seen["member_id"], seen["asset_id"]) != (member_id, asset_id):
                     raise LoanError(
@@ -175,12 +240,13 @@ class LoanDesk:
                         "This idempotency_key was already used for a "
                         "different loan; use a new key for a new loan.",
                         status=409)
-                return seen, False
+                return _public(seen), False
 
-        if asset_id in self.out_of_service:
+        state = self.store.get_asset_state(asset_id)
+        if state["out_of_service"]:
             raise LoanError("out_of_service",
                             f"{asset['name']} ({asset_id}) is out of service: "
-                            f"{self.out_of_service[asset_id]}",
+                            f"{state['out_of_service']}",
                             status=409)
         mine = self.active_loans_of(member_id)
         overdue = [loan for loan in mine
@@ -197,14 +263,15 @@ class LoanDesk:
                 "loan_limit_reached",
                 f"A member may hold at most {MAX_ACTIVE_LOANS} tools at once.",
                 status=409)
-        if self.active_loan_for(asset_id) is not None:
+        current = self._active_loan(state)
+        if current is not None:
             raise LoanError(
                 "already_on_loan",
                 f"{asset['name']} ({asset_id}) is already on loan; "
                 "reserve it to join the queue.",
                 status=409,
-                due_date=self.active_loan_for(asset_id)["due_date"])
-        queue = self.reservations.get(asset_id, [])
+                due_date=current["due_date"])
+        queue = state["queue"]
         if queue and queue[0]["member_id"] != member_id:
             raise LoanError(
                 "reserved_for_another_member",
@@ -226,12 +293,52 @@ class LoanDesk:
             "late_days": None,
             "late_fee_cents": None,
         }
-        self.loans[loan["id"]] = loan
-        if queue and queue[0]["member_id"] == member_id:
-            queue.pop(0)  # head of queue borrowed: reservation consumed
         if key is not None:
-            self._by_idempotency_key[key.strip()] = loan
-        return loan, True
+            loan["idempotency_key"] = key.strip()
+
+        # Claim the tool first, under the asset state's etag: this
+        # is the write two racing borrows cannot both win. The head
+        # of the queue borrowing consumes their reservation in the
+        # same replace, and the rest of the queue renumbers.
+        remaining = queue[1:] if queue else []
+        claimed = {
+            **state,
+            "queue": [{**reservation, "queue_position": position}
+                      for position, reservation in enumerate(remaining, 1)],
+            "active_loan_id": loan["id"],
+            "active_member_id": member_id,
+        }
+        try:
+            self.store.save_asset_state(claimed)
+        except StoreConflict:
+            raise _concurrent(asset)
+        try:
+            saved = self.store.create_loan(loan)
+        except Exception:
+            # The claim landed but the loan did not: hand the tool
+            # back rather than leaving it pointing at a loan that
+            # does not exist. Best effort -- if this also fails, the
+            # pointer is stale and availability reads no loan, which
+            # the log lines below make findable.
+            logging.exception(
+                "Loan create failed after claiming %s; rolling the "
+                "claim back.", asset_id)
+            try:
+                current_state = self.store.get_asset_state(asset_id)
+                if current_state["active_loan_id"] == loan["id"]:
+                    current_state["active_loan_id"] = None
+                    current_state["active_member_id"] = None
+                    self.store.save_asset_state(current_state)
+            except Exception:
+                logging.exception(
+                    "Claim rollback for %s also failed; asset state "
+                    "points at missing loan %s.", asset_id, loan["id"])
+            raise LoanError(
+                "store_unavailable",
+                "The loan could not be recorded; nothing was borrowed. "
+                "Try again.",
+                status=503)
+        return _public(saved), True
 
     def return_tool(self, payload, today):
         if not isinstance(payload, dict):
@@ -247,7 +354,8 @@ class LoanDesk:
             raise LoanError("damage_note_required",
                             "A damaged return needs a note saying what "
                             "is wrong, so the repair volunteer can act.")
-        loan = self.active_loan_for(asset_id)
+        state = self.store.get_asset_state(asset_id)
+        loan = self._active_loan(state)
         if loan is None:
             raise LoanError("not_on_loan",
                             f"{asset['name']} ({asset_id}) has no active "
@@ -258,15 +366,40 @@ class LoanDesk:
         loan.update(status="returned", returned_on=today.isoformat(),
                     late_days=late_days, late_fee_cents=fee,
                     condition=condition)
-        if condition == "damaged":
-            self.out_of_service[asset_id] = note.strip()
-        queue = self.reservations.get(asset_id, [])
+        saved = self.store.update_loan(loan)
+
+        # Clear the tool's pointer (and quarantine it if damaged).
+        # The loan is already closed, so a lost etag race here is
+        # retried against fresh state instead of failing the return
+        # the member is standing at the desk for.
+        queue = state["queue"]
+        for _attempt in range(3):
+            try:
+                cleared = {
+                    **state,
+                    "active_loan_id": None,
+                    "active_member_id": None,
+                    "out_of_service": (note.strip()
+                                       if condition == "damaged"
+                                       else state["out_of_service"]),
+                }
+                self.store.save_asset_state(cleared)
+                queue = cleared["queue"]
+                break
+            except StoreConflict:
+                state = self.store.get_asset_state(asset_id)
+                queue = state["queue"]
+        else:  # pragma: no cover - three lost races in a row
+            logging.error(
+                "Return of %s closed loan %s but the asset state "
+                "could not be cleared after retries.",
+                asset_id, loan["id"])
         return {
-            **loan,
+            **_public(saved),
             # Who is next is the desk's business; the returning member
             # only needs to know the tool is spoken for.
             "next_reservation_waiting": bool(queue)
-            and asset_id not in self.out_of_service,
+            and condition != "damaged",
         }
 
     def reserve(self, payload, today):
@@ -274,13 +407,14 @@ class LoanDesk:
             raise LoanError("bad_payload", "Request body must be a JSON object.")
         member_id, email = _require_member(payload)
         asset_id, asset = _require_asset(payload)
-        if asset_id in self.out_of_service:
+        state = self.store.get_asset_state(asset_id)
+        if state["out_of_service"]:
             raise LoanError("out_of_service",
                             f"{asset['name']} ({asset_id}) is out of service: "
-                            f"{self.out_of_service[asset_id]}",
+                            f"{state['out_of_service']}",
                             status=409)
-        loan = self.active_loan_for(asset_id)
-        queue = self.reservations.setdefault(asset_id, [])
+        loan = self._active_loan(state)
+        queue = state["queue"]
         if loan is None and not queue:
             raise LoanError("available_now",
                             f"{asset['name']} ({asset_id}) is on the shelf "
@@ -302,10 +436,32 @@ class LoanDesk:
             "reserved_on": today.isoformat(),
             "queue_position": len(queue) + 1,
         }
-        queue.append(reservation)
+        try:
+            self.store.save_asset_state(
+                {**state, "queue": [*queue, reservation]})
+        except StoreConflict:
+            raise _concurrent(asset)
         return reservation
 
 
-# One desk per process. Day 2 swaps the storage behind this object for
-# Cosmos DB; the function wrappers only ever call these methods.
-DESK = LoanDesk()
+_desk = None
+
+
+def get_desk():
+    """The process-wide desk the triggers share.
+
+    Built once per process over ``get_store()`` -- Cosmos DB when
+    configured, memory (with a warning) when no Cosmos settings
+    exist at all, and a loud failure on partial configuration. A
+    failed build is not cached.
+    """
+    global _desk
+    if _desk is None:
+        _desk = LoanDesk(get_store())
+    return _desk
+
+
+def reset_desk():
+    """Drop the shared desk. For tests, so cases stay isolated."""
+    global _desk
+    _desk = None
