@@ -9,7 +9,7 @@ from datetime import date
 
 import azure.functions as func
 
-from shared.loans import DESK, LoanError
+from shared.loans import LoanError, get_desk
 
 
 def _json_response(body, status):
@@ -30,7 +30,7 @@ def main(req):
             {"error": {"code": "missing_asset_id",
                        "message": "Pass ?asset_id=DRILL-01."}}, 400)
     try:
-        result = DESK.availability(asset_id, date.today())
+        result = get_desk().availability(asset_id, date.today())
     except LoanError as err:
         return _error(err)
     return _json_response(result, 200)
