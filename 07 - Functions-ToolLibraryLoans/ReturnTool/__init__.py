@@ -10,7 +10,7 @@ from datetime import date
 
 import azure.functions as func
 
-from shared.loans import DESK, LoanError
+from shared.loans import LoanError, get_desk
 
 
 def _json_response(body, status):
@@ -32,7 +32,7 @@ def main(req):
             {"error": {"code": "bad_json",
                        "message": "Request body must be JSON."}}, 400)
     try:
-        result = DESK.return_tool(payload, date.today())
+        result = get_desk().return_tool(payload, date.today())
     except LoanError as err:
         return _error(err)
     logging.info("Return %s: %s, late fee %s cents", result["id"], result["asset_id"], result["late_fee_cents"])
