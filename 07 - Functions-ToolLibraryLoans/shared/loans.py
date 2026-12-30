@@ -28,6 +28,10 @@ tool, joining its queue and clearing it on return all replace the
 tool's asset-state document under an etag condition; losing that
 race is a 409 the caller can retry, never one drill promised to two
 members. See ``shared/store.py`` for the partition layout.
+
+Day 3 adds the reminder timer (``SendLoanReminders`` over
+``shared/reminders.py``): due-soon, overdue and reserved-tool-back
+messages, each claimed send-once in the store before it is sent.
 """
 
 import copy
@@ -430,6 +434,10 @@ class LoanDesk:
                             "this tool.",
                             status=409)
         reservation = {
+            # Day 3: a stable id per reservation, so the "your tool
+            # is back" reminder can claim send-once against this
+            # reservation rather than against member + date.
+            "id": uuid.uuid4().hex,
             "asset_id": asset_id,
             "member_id": member_id,
             "contact_email": email,
