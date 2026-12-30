@@ -9,11 +9,14 @@ closed day, a popular tool with no fair queue, a late fee that grows
 past what the tool is worth, and a damaged tool going straight back
 out because nobody wrote the damage down.
 
-**Status:** Day 2 of 5 — Cosmos DB persistence behind the desk
+**Status:** Day 3 of 5 — Cosmos DB persistence behind the desk
 interface (all-or-nothing configuration, no silent in-memory
-fallback) and a member-loans lookup endpoint. Reminder timers,
-renewals/hold expiry and deployment land over the next three days
-(build plan below). No live Azure deploy has been run yet.
+fallback), a member-loans lookup endpoint, and a daily reminder
+timer (due-soon, overdue, reserved-tool-back) with send-once
+claims through a log-by-default sender. Renewals/hold expiry and
+deployment land over the next two days (build plan below). No
+live Azure deploy has been run yet, and no real email provider is
+configured — reminders are logged, not delivered, until day 5.
 
 ## How it works
 
@@ -54,12 +57,15 @@ and a late fee is capped at the tool's replacement value.
   An unknown member id is an empty history, not a 404 — there is no
   member registry yet, so the desk cannot tell a new member from a
   mistyped id.
+- `SendLoanReminders` (timer, daily 09:00 Sydney time) — the
+  day's reminder emails: due soon, overdue, and "your reserved
+  tool is back" to the head of the queue. See "Reminders" below.
 
 Every rejection carries a stable `code` plus the detail the desk
 needs to act, such as the due date blocking a borrow or the overdue
-asset ids blocking a member. All rules live in `shared/loans.py`
-behind a small `LoanDesk` object; the function folders are thin HTTP
-wrappers. Day 2 swapped the storage under the desk without touching
+asset ids blocking a member. All desk rules live in `shared/loans.py`
+behind a small `LoanDesk` object (reminder rules in
+`shared/reminders.py`); the function folders are thin wrappers. Day 2 swapped the storage under the desk without touching
 the rules, as planned.
 
 ## Persistence (day 2)
@@ -94,9 +100,9 @@ the borrow answers 503 having borrowed nothing.
 Two reads stay cross-partition, deliberately, at this volume:
 finding a loan by `idempotency_key` (the key alone does not say
 which member partition holds it, and a key reused by a different
-member must still be caught) and the overdue listing day 3's timers
-will use. The per-request desk reads are the ones kept in one
-partition.
+member must still be caught) and the active-loan listing the
+reminder timer uses. The per-request desk reads are the ones kept
+in one partition.
 
 Configuration is all-or-nothing. `COSMOS_ENDPOINT`, `COSMOS_KEY`,
 `COSMOS_DATABASE` and `COSMOS_CONTAINER` together select Cosmos
@@ -110,6 +116,61 @@ in a name should fail, not silently create an empty container. The
 Cosmos key is a plain app setting for now; managed identity is a
 day-5 deployment decision.
 
+## Reminders (day 3, 2026-12-31)
+
+`SendLoanReminders` is a timer trigger (`0 0 9 * * *` — daily
+09:00, following `WEBSITE_TIME_ZONE=Australia/Sydney`) that sends
+three kinds of email to the `contact_email` captured at borrow or
+reserve time. The rules and wording live in
+`shared/reminders.py`; the trigger only supplies the desk and
+today's date.
+
+- **Due soon** — the day before the due date, so the member can
+  plan the trip back. The window also covers the due date itself,
+  so a missed timer run still produces a "due today" message the
+  next morning instead of silence. One message per loan per due
+  date, so a renewal that moves the due date (day 4) earns a
+  fresh reminder.
+- **Overdue** — a nudge once a tool is late, then at most one
+  every three late days. The claim key buckets late days (1–3,
+  4–6, …), so a missed run sends late within its bucket rather
+  than skipping to the next. The message states the late fee
+  reached so far — and when it has hit the replacement-value cap,
+  that it will not grow further — and that borrowing is blocked
+  until the tool comes back.
+- **Reserved tool back** — to the head of the queue only, once
+  the tool is on the shelf for them (no active loan, not out of
+  service), so a damaged return notifies nobody and the second
+  member in the queue is never told the tool is theirs. One
+  message per reservation; reservations now carry a stable id so
+  the claim keys on the reservation, not on member + date. How
+  long the hold lasts is day 4's expiry rule, so the message
+  promises no deadline yet.
+
+Send-once is a claim, not a flag checked then set. Before
+sending, the run claims the message's key in the store: in Cosmos
+DB that is a `create_item` of a claim document in partition
+`notification#<claim key>` (id = the claim key), so the first run
+wins and a re-run, duplicate firing or racing instance gets 409
+and sends nothing; the in-memory store honours the same contract
+for tests. If the send raises, the claim is released so the next
+run retries that one message, the rest of the day's messages
+still go out, and the timer then raises so the failure is visible
+in the log. A store failure while claiming stops the run —
+sending without a claim would break send-once. Malformed records
+(a loan or head-of-queue reservation with no usable contact
+email, an unparseable due date) are logged and skipped, never
+allowed to stop the day's other reminders.
+
+The sender seam is `shared/sender.py`, log-by-default like the
+finished cases: `REMINDER_SENDER=log` (the default) writes each
+message to the function log and warns once per run that members
+do not receive it. No real email provider is configured yet —
+choosing one and where its credentials live is a day-5 deployment
+decision — and any other `REMINDER_SENDER` value fails the run
+before anything is claimed, rather than silently falling back to
+logging reminders nobody receives.
+
 ## Run the tests
 
 ```bash
@@ -119,13 +180,17 @@ python -m pytest tests -q
 ```
 
 Tests shim `azure.functions` (see `tests/conftest.py`), so no
-function host and no Azure account are needed. To run the functions
-locally, copy `local.settings.example.json` to `local.settings.json`,
-install `requirements.txt`, and `func start` (Azure Functions Core
+function host and no Azure account are needed; the reminder tests
+use a recording fake sender. To run the functions locally, copy
+`local.settings.example.json` to `local.settings.json`, install
+`requirements.txt`, and `func start` (Azure Functions Core
 Tools). `WEBSITE_TIME_ZONE=Australia/Sydney` is what makes
-`date.today()` the library's local date in Azure. The four
-`COSMOS_*` values in the example are blank, which selects the
-in-memory store locally; fill all four to run against Cosmos DB.
+`date.today()` the library's local date in Azure and puts the
+09:00 reminder timer on Sydney time. The four `COSMOS_*` values
+in the example are blank, which selects the in-memory store
+locally; fill all four to run against Cosmos DB.
+`REMINDER_SENDER=log` in the example is the only sender that
+exists so far.
 
 ## Build plan
 
@@ -137,10 +202,12 @@ in-memory store locally; fill all four to run against Cosmos DB.
   (partitioned so a member's loans and a tool's queue each read one
   partition), all-or-nothing configuration with no silent in-memory
   fallback in Azure, and a member-loans lookup endpoint.
-- **Day 3:** timer triggers — a due-soon reminder the day before the
-  due date, an overdue nudge, and a "your reserved tool is back"
-  message to the head of the queue, through a log-by-default sender
-  seam with send-once claims so a timer re-run cannot send twice.
+- **Day 3 (done):** timer trigger — a due-soon reminder the day
+  before the due date (catching up on the due date after a missed
+  run), an overdue nudge at most once per three late days, and a
+  "your reserved tool is back" message to the head of the queue,
+  through a log-by-default sender seam with send-once claims so a
+  timer re-run cannot send twice.
 - **Day 4:** renewals (once, only when nobody is queued), reservation
   hold expiry so a no-show cannot block a tool forever, and returning
   a repaired tool to service.
@@ -148,7 +215,7 @@ in-memory store locally; fill all four to run against Cosmos DB.
   pre-deploy smoke check, worked cost at tool-library volume, case
   close.
 
-## Honest limits (day 2)
+## Honest limits (day 3)
 
 No live Azure deploy has been run and no real Cosmos DB account has
 been touched: the Cosmos store is proven against a fake container
@@ -169,3 +236,18 @@ tool whose head-of-queue member never shows up stays held until
 day 4 adds hold expiry. `func start` has not been run for this case
 yet; the wrappers are verified by tests against the shim, and the
 bindings by reading `function.json`.
+
+Reminders specifically: the sender is log-only, so today a
+"sent" reminder is a function-log line the member never sees —
+the run warns about this, but nothing reaches a member until a
+real email provider is configured at deployment (day 5). The
+send-once claim is taken before sending and released if the send
+raises, which covers timer re-runs and ordinary send failures;
+the one gap is a provider that accepts a message but reports
+failure back, where the retry would send a duplicate — that
+trade-off gets revisited when a real provider is wired up.
+Notification claim documents are kept indefinitely for now (one
+small document per message sent); a TTL or cleanup is a
+deployment-time decision, not yet made. The timer runs once a
+day, so a tool returned in the morning is announced to the head
+of the queue at the next 09:00 run, not immediately.

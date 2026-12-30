@@ -7,6 +7,7 @@
     "COSMOS_ENDPOINT": "",
     "COSMOS_KEY": "",
     "COSMOS_DATABASE": "",
-    "COSMOS_CONTAINER": ""
+    "COSMOS_CONTAINER": "",
+    "REMINDER_SENDER": "log"
   }
 }
