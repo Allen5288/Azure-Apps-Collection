@@ -1,4 +1,6 @@
-"""Day-2 storage: Cosmos DB behind the desk, and the member lookup.
+"""Day-2 storage and day-3 send-once claims.
+
+Day 2: Cosmos DB behind the desk, and the member lookup.
 
 No live Azure and no azure-cosmos install: a fake container stands
 in for the SDK's ContainerProxy, honouring the behaviours the store
@@ -87,6 +89,12 @@ class FakeContainer:
         stored = self._stored(body)
         self.documents[key] = stored
         return copy.deepcopy(stored)
+
+    def delete_item(self, item, partition_key):
+        key = (partition_key, item)
+        if key not in self.documents:
+            raise FakeCosmosError(404)
+        del self.documents[key]
 
     def query_items(self, query, parameters, partition_key=None,
                     enable_cross_partition_query=False):
@@ -321,3 +329,43 @@ def test_get_store_partial_config_is_not_cached():
         assert isinstance(get_store({}), InMemoryStore)
     finally:
         reset_store()
+
+
+# --- day 3: send-once notification claims ------------------------------
+
+
+def test_notification_claim_is_won_exactly_once_in_memory():
+    store = InMemoryStore()
+    claim = {"kind": "due_soon", "member_id": "M-100",
+             "asset_id": "DRILL-01", "claimed_on": "2027-01-05"}
+    assert store.claim_notification("due-soon:loan-1:2027-01-06",
+                                    claim) is True
+    # A timer re-run (or a racing instance) loses and sends nothing.
+    assert store.claim_notification("due-soon:loan-1:2027-01-06",
+                                    claim) is False
+    # A different message is a different claim.
+    assert store.claim_notification("overdue:loan-1:2027-01-06:0",
+                                    claim) is True
+    # Releasing after a failed send lets the next run retry.
+    store.release_notification_claim("due-soon:loan-1:2027-01-06")
+    assert store.claim_notification("due-soon:loan-1:2027-01-06",
+                                    claim) is True
+
+
+def test_notification_claim_is_create_or_409_on_cosmos(cosmos_desk):
+    desk, container = cosmos_desk
+    store = desk.store
+    claim = {"kind": "reserved_ready", "member_id": "M-200",
+             "asset_id": "DRILL-01", "claimed_on": "2027-01-07"}
+    key = "reserved-ready:reservation-1"
+    assert store.claim_notification(key, claim) is True
+    assert store.claim_notification(key, claim) is False
+    # The claim is its own document, partitioned by its key, so
+    # claiming never touches the loan or asset-state partitions.
+    document = container.documents[(f"notification#{key}", key)]
+    assert document["type"] == "notification_claim"
+    assert document["member_id"] == "M-200"
+    # Release deletes it; releasing again is not an error.
+    store.release_notification_claim(key)
+    store.release_notification_claim(key)
+    assert store.claim_notification(key, claim) is True

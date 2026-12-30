@@ -37,10 +37,20 @@ fails the claim is rolled back on a best-effort basis.
 Two reads stay cross-partition, deliberately, at tool-library
 volume: finding a loan by ``idempotency_key`` (the key alone does
 not say which member partition holds it, and a reused key may sit
-under a different member) and the overdue listing day 3's timers
-will use (every active loan past due, whoever holds it). Both are
+under a different member) and the active-loan listing day 3's
+reminder timer uses (every tool out, whoever holds it). Both are
 small, infrequent queries over a catalogue of eight tools; the
 per-request desk reads are the ones kept in one partition.
+
+Day 3 adds send-once claims for reminders. A claim is its own
+document in partition ``notification#<claim key>`` with the claim
+key as its id, created with ``create_item``: the first run to
+create it wins the right to send that message, and every later
+run -- a timer re-run, a duplicate firing, a second instance --
+gets 409 and sends nothing. Claiming is atomic in a way a
+read-then-set flag on the loan never is. A claim is deleted only
+when its send raises, so the next run retries that one message;
+see ``shared/reminders.py`` for the trade-off that leaves.
 
 Configuration is all-or-nothing. With no Cosmos settings at all the
 in-memory store is used, with a loud warning, for local runs and
@@ -112,6 +122,7 @@ class InMemoryStore:
     def __init__(self):
         self._loans = {}          # loan_id -> loan dict
         self._asset_states = {}   # asset_id -> asset-state dict
+        self._notification_claims = {}  # claim key -> claim dict
         self._lock = threading.Lock()
 
     # -- loans -----------------------------------------------------
@@ -178,6 +189,27 @@ class InMemoryStore:
             saved["_etag"] = (current_etag or 0) + 1
             self._asset_states[state["asset_id"]] = saved
             return copy.deepcopy(saved)
+
+    # -- notification claims (day 3) --------------------------------
+
+    def claim_notification(self, key, claim):
+        """Claim the right to send one reminder, exactly once.
+
+        True for the first caller, False for everyone after --
+        the in-memory twin of the Cosmos create-or-409 below, so
+        timer re-runs are exercised the same way in tests.
+        """
+        with self._lock:
+            if key in self._notification_claims:
+                return False
+            self._notification_claims[key] = {
+                **copy.deepcopy(claim), "key": key}
+            return True
+
+    def release_notification_claim(self, key):
+        """Give a claim back after a failed send, for a retry."""
+        with self._lock:
+            self._notification_claims.pop(key, None)
 
 
 class CosmosLoanStore:
@@ -320,6 +352,43 @@ class CosmosLoanStore:
         result = _clean(saved, drop=("type", "pk", "id"))
         result["_etag"] = saved.get("_etag")
         return result
+
+    # -- notification claims (day 3) --------------------------------
+
+    def claim_notification(self, key, claim):
+        """Claim the right to send one reminder, exactly once.
+
+        The claim document's id is the claim key and its partition
+        is derived from the key, so claiming is a single
+        ``create_item``: the first run creates it and sends, a
+        re-run or racing instance gets 409 and sends nothing.
+        Any other failure propagates -- the caller must not send
+        without a claim. Claim keys use ``:`` separators because
+        Cosmos ids cannot contain ``#``.
+        """
+        try:
+            self._container.create_item({
+                **claim,
+                "id": key,
+                "type": "notification_claim",
+                "pk": f"notification#{key}",
+            })
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 409:
+                return False
+            raise
+        return True
+
+    def release_notification_claim(self, key):
+        """Delete a claim after a failed send, so a later run can
+        retry that message. Already gone (404) is fine."""
+        try:
+            self._container.delete_item(
+                item=key, partition_key=f"notification#{key}")
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                return
+            raise
 
 
 def cosmos_settings(env=None):
