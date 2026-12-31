@@ -7,7 +7,9 @@ the day's three kinds of reminder email: due soon (the day before
 the due date, or the due date itself after a missed run),
 overdue (at most one nudge per three late days), and "your
 reserved tool is back" to the head of a queue whose tool is on
-the shelf. The rules, windows and wording live in
+the shelf. Expired reservation holds are swept first, so a
+promoted head is notified in the same run. The rules, windows
+and wording live in
 ``shared/reminders.py``; this wrapper only supplies the desk and
 today's date, and surfaces failures.
 
@@ -43,10 +45,10 @@ def main(mytimer):
     summary = run_reminders(get_desk(), today)
     logging.info(
         "SendLoanReminders %s: %s planned, %s sent, %s already "
-        "claimed, %s failed, %s skipped.",
+        "claimed, %s failed, %s skipped, %s hold(s) expired.",
         summary["date"], summary["planned"], summary["sent"],
         summary["already_claimed"], summary["failed"],
-        summary["skipped"])
+        summary["skipped"], summary.get("holds_expired", 0))
     if summary["failed"]:
         raise RuntimeError(
             f"{summary['failed']} reminder(s) failed to send on "
