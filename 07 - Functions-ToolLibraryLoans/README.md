@@ -9,13 +9,14 @@ closed day, a popular tool with no fair queue, a late fee that grows
 past what the tool is worth, and a damaged tool going straight back
 out because nobody wrote the damage down.
 
-**Status:** Day 3 of 5 — Cosmos DB persistence behind the desk
+**Status:** Day 4 of 5 — Cosmos DB persistence behind the desk
 interface (all-or-nothing configuration, no silent in-memory
-fallback), a member-loans lookup endpoint, and a daily reminder
+fallback), a member-loans lookup endpoint, a daily reminder
 timer (due-soon, overdue, reserved-tool-back) with send-once
-claims through a log-by-default sender. Renewals/hold expiry and
-deployment land over the next two days (build plan below). No
-live Azure deploy has been run yet, and no real email provider is
+claims through a log-by-default sender, and now renewals,
+reservation hold expiry and returning a repaired tool to
+service. Deployment lands on day 5 (build plan below). No live
+Azure deploy has been run yet, and no real email provider is
 configured — reminders are logged, not delivered, until day 5.
 
 ## How it works
@@ -57,9 +58,18 @@ and a late fee is capped at the tool's replacement value.
   An unknown member id is an empty history, not a 404 — there is no
   member registry yet, so the desk cannot tell a new member from a
   mistyped id.
+- `POST /api/RenewLoan` — `{member_id, asset_id}`. Renew the
+  active loan once, extending from the current due date by the
+  category loan length. Refused while anyone is queued, once the
+  loan is overdue, after the one renewal is used, and for anyone
+  but the member holding the tool (who is never named).
+- `POST /api/ReturnToService` — `{asset_id, note?}`. A repaired
+  tool goes back on the shelf: clears the out-of-service note,
+  records the repair, and starts the head-of-queue hold clock.
 - `SendLoanReminders` (timer, daily 09:00 Sydney time) — the
   day's reminder emails: due soon, overdue, and "your reserved
-  tool is back" to the head of the queue. See "Reminders" below.
+  tool is back" to the head of the queue. Expired holds are swept
+  first. See "Reminders" below.
 
 Every rejection carries a stable `code` plus the detail the desk
 needs to act, such as the due date blocking a borrow or the overdue
@@ -142,10 +152,11 @@ today's date.
   the tool is on the shelf for them (no active loan, not out of
   service), so a damaged return notifies nobody and the second
   member in the queue is never told the tool is theirs. One
-  message per reservation; reservations now carry a stable id so
-  the claim keys on the reservation, not on member + date. How
-  long the hold lasts is day 4's expiry rule, so the message
-  promises no deadline yet.
+  message per reservation; reservations carry a stable id so the
+  claim keys on the reservation, not on member + date. Since
+  day 4 the message states the hold deadline, and the run sweeps
+  expired holds before planning, so a promoted head is notified
+  the same morning.
 
 Send-once is a claim, not a flag checked then set. Before
 sending, the run claims the message's key in the store: in Cosmos
@@ -170,6 +181,44 @@ choosing one and where its credentials live is a day-5 deployment
 decision — and any other `REMINDER_SENDER` value fails the run
 before anything is claimed, rather than silently falling back to
 logging reminders nobody receives.
+
+## Renewals, hold expiry and repairs (day 4, 2027-01-01)
+
+- **Renewals** — once per loan, only while nobody is queued and
+  the loan is not overdue. The new due date extends from the
+  current due date by the category loan length (7 or 14 days,
+  rolling past closed days), so renewing early never shortens
+  the loan; the previous due date and renewal count stay on the
+  loan record. A queue blocks renewal because those members'
+  wait was priced on the current due date, and an overdue loan
+  cannot be renewed away — the late fee already running must be
+  settled by a return. The queue check is serialised against a
+  racing reservation by claiming the asset state under its etag
+  before the loan document moves: whichever write lands first
+  decides, the loser retries against the new reality.
+- **Hold expiry** — when a tool reaches the shelf for the head
+  of the queue (an undamaged return, or a repair return), the
+  head is stamped with a hold covering three open days counting
+  that day, skipping closed Mondays and Tuesdays: returned
+  Sunday means held Sunday, Wednesday and Thursday. After the
+  last hold day the reservation is removed and the next member
+  is promoted with a fresh three-open-day window starting the
+  day the expiry is noticed, so a missed sweep never eats into
+  the next member's hold. The clock never runs while the tool is
+  on loan or out of service — a queue can wait out a repair
+  without expiring. Expiry is lazy plus swept: borrow, reserve
+  and availability apply it for the tool they touch, and the
+  daily timer sweeps every tool before planning reminders, so
+  correctness never depends on the timer having run. A hold
+  recorded before day 4 has no stamp; the first desk touch
+  stamps it from that day rather than expiring it on sight.
+  Availability and the return/repair responses expose
+  `hold_expires_on` (a date, never who the hold is for).
+- **Repair return** — `ReturnToService` clears the
+  out-of-service note, keeps a `last_repair` record on the asset
+  state (when, what was done, what the fault was), and starts
+  the hold clock. Repairing a tool that is not out of service is
+  a 409, not a silent no-op.
 
 ## Run the tests
 
@@ -208,14 +257,16 @@ exists so far.
   "your reserved tool is back" message to the head of the queue,
   through a log-by-default sender seam with send-once claims so a
   timer re-run cannot send twice.
-- **Day 4:** renewals (once, only when nobody is queued), reservation
-  hold expiry so a no-show cannot block a tool forever, and returning
-  a repaired tool to service.
+- **Day 4 (done):** renewals (once, only when nobody is queued and
+  not overdue, extending from the due date), reservation hold
+  expiry (three open days on the shelf, lazy plus timer-swept,
+  promoted head gets a fresh window), and returning a repaired
+  tool to service with a repair record.
 - **Day 5:** deployment guide, deploy-time config validation,
   pre-deploy smoke check, worked cost at tool-library volume, case
   close.
 
-## Honest limits (day 3)
+## Honest limits (day 4)
 
 No live Azure deploy has been run and no real Cosmos DB account has
 been touched: the Cosmos store is proven against a fake container
@@ -231,9 +282,13 @@ create failure and logs loudly if even that fails, and availability
 then reads no active loan rather than inventing one. Member
 identity is still a bare `member_id` plus contact email — fine for
 a desk volunteer typing it in, not a member-facing login, which is
-also why the member lookup cannot 404 an unknown id. A reserved
-tool whose head-of-queue member never shows up stays held until
-day 4 adds hold expiry. `func start` has not been run for this case
+also why the member lookup cannot 404 an unknown id, and why
+renewal trusts the typed member id. An expired hold sends no
+"your hold lapsed" email — the reserved-tool-back message states
+the deadline up front, and the member can simply reserve again;
+expired reservations are not archived, and `last_repair` keeps
+only the most recent repair, not a service history. `func start`
+has not been run for this case
 yet; the wrappers are verified by tests against the shim, and the
 bindings by reading `function.json`.
 
