@@ -289,3 +289,32 @@ def test_timer_passes_desk_and_today_and_surfaces_failures(monkeypatch):
         timer.main(FakeTimer(past_due=True))
     assert seen["desk"] is desk
     assert seen["today"] == date.today()
+
+
+# --- day 4: hold deadline and expiry sweep -------------------------------
+
+
+def test_reserved_ready_message_states_the_hold_deadline():
+    desk = desk_with_drill_out()
+    desk.reserve(payload(member="M-200"), WED)
+    desk.return_tool({"asset_id": "DRILL-01"}, date(2027, 1, 6))
+    sender = RecordingSender()
+    run_reminders(desk, date(2027, 1, 7), send=sender)
+    assert "hold it until the end of Friday 8 January 2027" in sender.sent[0][2]
+
+
+def test_timer_expires_hold_and_notifies_promoted_head_same_run():
+    desk = desk_with_drill_out()
+    desk.reserve(payload(member="M-200"), WED)
+    desk.reserve(payload(member="M-300"), WED)
+    desk.return_tool({"asset_id": "DRILL-01"}, date(2027, 1, 6))
+    sender = RecordingSender()
+    # Saturday 9 Jan: M-200's hold (Wed-Fri) has expired. The run
+    # sweeps it before planning, so only the promoted M-300 is told
+    # the tool is theirs, with their fresh deadline (Sat, Sun, Wed).
+    summary = run_reminders(desk, date(2027, 1, 9), send=sender)
+    assert summary["holds_expired"] == 1
+    assert summary["expired_holds"][0]["member_id"] == "M-200"
+    assert [to for to, _, _ in sender.sent] == ["m-300@example.com"]
+    assert "hold it until the end of Wednesday 13 January 2027" \
+        in sender.sent[0][2]

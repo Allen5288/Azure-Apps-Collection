@@ -122,3 +122,40 @@ def test_member_loans_lookup(fresh_desk):
     missing = lookup.main(FakeRequest())
     assert missing.status_code == 400
     assert body(missing)["error"]["code"] == "missing_member_id"
+
+
+def test_renew_then_second_renewal_rejected(fresh_desk):
+    borrow = load_function("BorrowTool")
+    borrow.main(FakeRequest(json.dumps({
+        "member_id": "M-100", "asset_id": "DRILL-01",
+        "contact_email": "m-100@example.com"})))
+    renew = load_function("RenewLoan")
+    response = renew.main(FakeRequest(json.dumps(
+        {"member_id": "M-100", "asset_id": "DRILL-01"})))
+    assert response.status_code == 200
+    loan = body(response)
+    assert loan["renewal_count"] == 1
+    assert loan["previous_due_date"] < loan["due_date"]
+    again = renew.main(FakeRequest(json.dumps(
+        {"member_id": "M-100", "asset_id": "DRILL-01"})))
+    assert again.status_code == 409
+    assert body(again)["error"]["code"] == "already_renewed"
+
+
+def test_return_to_service_after_damaged_return(fresh_desk):
+    borrow = load_function("BorrowTool")
+    borrow.main(FakeRequest(json.dumps({
+        "member_id": "M-100", "asset_id": "DRILL-01",
+        "contact_email": "m-100@example.com"})))
+    return_tool = load_function("ReturnTool")
+    return_tool.main(FakeRequest(json.dumps({
+        "asset_id": "DRILL-01", "condition": "damaged",
+        "note": "Chuck wobbles"})))
+    repair = load_function("ReturnToService")
+    response = repair.main(FakeRequest(json.dumps(
+        {"asset_id": "DRILL-01", "note": "Replaced chuck"})))
+    assert response.status_code == 200
+    assert body(response)["status"] == "available"
+    again = repair.main(FakeRequest(json.dumps({"asset_id": "DRILL-01"})))
+    assert again.status_code == 409
+    assert body(again)["error"]["code"] == "not_out_of_service"
