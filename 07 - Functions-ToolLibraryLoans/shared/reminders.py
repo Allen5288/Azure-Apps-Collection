@@ -22,8 +22,12 @@ Three messages, all driven by the daily timer in
   not out of service. A damaged return therefore notifies nobody,
   and the second member in the queue is never told a tool is
   theirs when it is held for someone else. One message per
-  reservation; how long the hold lasts is day 4's expiry rule, so
-  the message promises no deadline this case has not set yet.
+  reservation. Since day 4 the
+  hold has a deadline (three open days from when the tool
+  reached the shelf), and the message states it; the run first
+  sweeps expired holds, so a promoted head is notified the same
+  morning and an expired head is never told a tool is still
+  theirs.
 
 Send-once is a claim, not a flag checked then set: before sending,
 the run claims the message's key in the store
@@ -178,6 +182,14 @@ def _reserved_candidate(state, active_loan_ids):
     # back to the details that identify them in the queue.
     reservation_ref = head.get("id") or (
         f"{asset_id}:{head.get('member_id')}:{head.get('reserved_on')}")
+    try:
+        hold_expires = date.fromisoformat(head["hold_expires_on"])
+    except (KeyError, TypeError, ValueError):
+        hold_expires = None
+    deadline = (
+        f"We will hold it until the end of {_day(hold_expires)}; "
+        "after that it goes to the next member in the queue. "
+        if hold_expires else "")
     return _candidate(
         kind="reserved_ready",
         claim_key=f"reserved-ready:{reservation_ref}",
@@ -186,7 +198,8 @@ def _reserved_candidate(state, active_loan_ids):
         body=(
             f"Hi, good news from the tool library: the {name} "
             f"({asset_id}) you reserved is back and is being held "
-            f"for you at the head of the queue. {DESK_HOURS} Come "
+            f"for you at the head of the queue. {deadline}"
+            f"{DESK_HOURS} Come "
             "in on an open day to borrow it -- if your plans have "
             "changed, let the desk know so the next member can "
             "have it."
@@ -234,6 +247,16 @@ def run_reminders(desk, today, send=None):
     if send is None:
         validate_sender_config()
         send = send_message
+    # Expire holds before planning: an expired head must not be
+    # told the tool is theirs, and the member promoted in their
+    # place should hear about it in this same run.
+    expired_holds = desk.expire_holds(today)
+    for expired in expired_holds:
+        logger.info(
+            "Reservation hold for %s expired on %s; member %s "
+            "removed from the head of the queue.",
+            expired["asset_id"], expired["hold_expires_on"],
+            expired["member_id"])
     candidates, skipped = plan_reminders(
         desk.store.active_loans(),
         [desk.store.get_asset_state(asset_id)
@@ -249,6 +272,8 @@ def run_reminders(desk, today, send=None):
         "already_claimed": 0,
         "failed": 0,
         "skipped": len(skipped),
+        "holds_expired": len(expired_holds),
+        "expired_holds": expired_holds,
         "failures": [],
     }
     for candidate in candidates:

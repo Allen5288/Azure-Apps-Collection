@@ -32,6 +32,17 @@ members. See ``shared/store.py`` for the partition layout.
 Day 3 adds the reminder timer (``SendLoanReminders`` over
 ``shared/reminders.py``): due-soon, overdue and reserved-tool-back
 messages, each claimed send-once in the store before it is sent.
+
+Day 4 adds the three ways a loan or a hold ends without a plain
+return: a loan may be renewed once, only while nobody is queued
+for the tool and it is not overdue; a reservation hold at the head
+of the queue expires after ``HOLD_OPEN_DAYS`` open days on the
+shelf, so a no-show cannot block a tool forever; and a repaired
+tool can be returned to service, which starts the head-of-queue
+hold clock. Hold expiry is applied lazily whenever the desk
+touches a tool (borrow, reserve, availability) and swept for
+every tool by the daily reminder timer, so an expired hold never
+depends on which endpoint notices first.
 """
 
 import copy
@@ -44,6 +55,10 @@ from shared.catalogue import ASSETS, get_asset, loan_terms
 from shared.store import InMemoryStore, StoreConflict, get_store
 
 MAX_ACTIVE_LOANS = 3
+# One renewal per loan, and a head-of-queue hold lasts this many
+# open days (the day the tool reaches the shelf counts as day one).
+MAX_RENEWALS = 1
+HOLD_OPEN_DAYS = 3
 # Monday=0 ... Sunday=6. Closed Monday and Tuesday.
 CLOSED_WEEKDAYS = {0, 1}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -78,6 +93,45 @@ def late_fee_cents(asset, due, returned_on):
     _, per_day = loan_terms(asset)
     return late_days, min(late_days * per_day,
                           asset["replacement_value_cents"])
+
+
+def hold_expiry_for(held_from):
+    """Last day of a hold that starts on ``held_from``.
+
+    The hold covers ``HOLD_OPEN_DAYS`` open days counting the
+    start day when the desk is open, skipping closed Mondays and
+    Tuesdays: a tool returned on Sunday is held Sunday, Wednesday
+    and Thursday, never expiring on a day nobody could collect it.
+    """
+    day = next_open_day(held_from)
+    for _ in range(HOLD_OPEN_DAYS - 1):
+        day = next_open_day(day + timedelta(days=1))
+    return day
+
+
+def _renumber_queue(queue):
+    """Queue with positions renumbered and hold stamps cleared.
+
+    Only the head of the queue can be on hold, and only while the
+    tool is on the shelf for them; everyone behind them is simply
+    waiting, so a stale stamp must never survive a promotion.
+    """
+    renumbered = []
+    for position, reservation in enumerate(queue, 1):
+        entry = {key: value for key, value in reservation.items()
+                 if key not in ("hold_started_on", "hold_expires_on")}
+        entry["queue_position"] = position
+        renumbered.append(entry)
+    return renumbered
+
+
+def _stamp_hold(queue, today):
+    """Renumbered queue whose head is on hold from ``today``."""
+    queue = _renumber_queue(queue)
+    if queue:
+        queue[0]["hold_started_on"] = today.isoformat()
+        queue[0]["hold_expires_on"] = hold_expiry_for(today).isoformat()
+    return queue
 
 
 def _require_member(payload):
@@ -143,6 +197,81 @@ class LoanDesk:
         return [_public(loan) for loan in self.store.loans_of(member_id)
                 if loan["status"] == "active"]
 
+    def _expire_queue(self, state, loan, today):
+        """Apply hold expiry to one asset state.
+
+        Returns ``(state, expired, changed)``. The clock only runs
+        while the tool is on the shelf for the head of the queue:
+        not on loan, not out of service. A head with no expiry
+        stamp (a hold that predates day 4, or one whose stamp is
+        unreadable) is stamped from today rather than dropped --
+        the member gets the full window from when the desk first
+        notices the hold, never a surprise expiry. An expired head
+        is removed and the next member is promoted with a fresh
+        window starting today, so a missed sweep does not eat
+        into the next member's hold.
+        """
+        queue = state["queue"]
+        if not queue or state["out_of_service"] or loan is not None:
+            return state, [], False
+        expires_raw = queue[0].get("hold_expires_on")
+        try:
+            expires = date.fromisoformat(expires_raw) if expires_raw else None
+        except (TypeError, ValueError):
+            logging.warning(
+                "Reservation %s for %s has unreadable hold_expires_on "
+                "%r; restarting its hold window.",
+                queue[0].get("id"), state["asset_id"], expires_raw)
+            expires = None
+        if expires is None:
+            return {**state, "queue": _stamp_hold(queue, today)}, [], True
+        if today <= expires:
+            return state, [], False
+        expired = [{
+            "asset_id": state["asset_id"],
+            "member_id": queue[0].get("member_id"),
+            "reservation_id": queue[0].get("id"),
+            "hold_expires_on": expires.isoformat(),
+        }]
+        return ({**state, "queue": _stamp_hold(queue[1:], today)},
+                expired, True)
+
+    def _apply_hold_expiry(self, asset, state, today):
+        """Expire/stamp the hold on ``state``, etag-checked.
+
+        Retries against fresh state on a lost race (the other
+        request may have borrowed, reserved or already expired
+        the hold), then answers 409 like every other desk race.
+        Returns ``(state, expired)`` with the state as saved.
+        """
+        for _attempt in range(3):
+            loan = self._active_loan(state)
+            new_state, expired, changed = self._expire_queue(
+                state, loan, today)
+            if not changed:
+                return state, []
+            try:
+                return self.store.save_asset_state(new_state), expired
+            except StoreConflict:
+                state = self.store.get_asset_state(state["asset_id"])
+        raise _concurrent(asset)
+
+    def expire_holds(self, today):
+        """Sweep every tool for expired holds; return what expired.
+
+        The daily timer calls this before planning reminders, so a
+        promoted head gets their "tool is back" message the same
+        morning. Desk endpoints also expire lazily per tool, so
+        this sweep is about notifying promptly, not correctness.
+        """
+        expired = []
+        for asset_id in sorted(ASSETS):
+            state = self.store.get_asset_state(asset_id)
+            _, just_expired = self._apply_hold_expiry(
+                ASSETS[asset_id], state, today)
+            expired.extend(just_expired)
+        return expired
+
     def availability(self, asset_id, today=None):
         asset = get_asset(asset_id)
         if asset is None:
@@ -151,6 +280,10 @@ class LoanDesk:
                             status=404)
         asset_id = asset_id.strip().upper()
         state = self.store.get_asset_state(asset_id)
+        if today is not None:
+            # Lazy expiry: a public availability check after the
+            # hold window must not keep promising a held tool.
+            state, _ = self._apply_hold_expiry(asset, state, today)
         queue = state["queue"]
         loan = self._active_loan(state)
         if state["out_of_service"]:
@@ -170,6 +303,12 @@ class LoanDesk:
             # the tool is not.
             "due_date": loan["due_date"] if loan else None,
             "reservation_queue_length": len(queue),
+            # The hold deadline is public like the due date -- it
+            # tells the next member when to check back -- but who
+            # the hold is for never is.
+            "hold_expires_on": (queue[0].get("hold_expires_on")
+                                if status == "reserved" and queue
+                                else None),
         }
 
     def member_loans(self, member_id, today):
@@ -189,6 +328,9 @@ class LoanDesk:
         active, returned = [], []
         for loan in self.store.loans_of(member_id):
             view = _public(loan)
+            # Loans borrowed before day 4 carry no renewal fields.
+            view.setdefault("renewal_count", 0)
+            view.setdefault("renewed_on", None)
             if loan["status"] == "active":
                 due = date.fromisoformat(loan["due_date"])
                 late_days, fee = late_fee_cents(
@@ -252,6 +394,7 @@ class LoanDesk:
                             f"{asset['name']} ({asset_id}) is out of service: "
                             f"{state['out_of_service']}",
                             status=409)
+        state, _ = self._apply_hold_expiry(asset, state, today)
         mine = self.active_loans_of(member_id)
         overdue = [loan for loan in mine
                    if date.fromisoformat(loan["due_date"]) < today]
@@ -296,6 +439,9 @@ class LoanDesk:
             "returned_on": None,
             "late_days": None,
             "late_fee_cents": None,
+            "renewal_count": 0,
+            "renewed_on": None,
+            "previous_due_date": None,
         }
         if key is not None:
             loan["idempotency_key"] = key.strip()
@@ -307,8 +453,9 @@ class LoanDesk:
         remaining = queue[1:] if queue else []
         claimed = {
             **state,
-            "queue": [{**reservation, "queue_position": position}
-                      for position, reservation in enumerate(remaining, 1)],
+            # The next member is only waiting now, not on hold:
+            # their clock starts when this loan comes back.
+            "queue": _renumber_queue(remaining),
             "active_loan_id": loan["id"],
             "active_member_id": member_id,
         }
@@ -379,8 +526,16 @@ class LoanDesk:
         queue = state["queue"]
         for _attempt in range(3):
             try:
+                # An undamaged return starts the head-of-queue hold
+                # clock today; a damaged one clears any stamp, so
+                # the queue waits out the repair without the hold
+                # expiring on a tool nobody could borrow.
+                queue = (_renumber_queue(state["queue"])
+                         if condition == "damaged"
+                         else _stamp_hold(state["queue"], today))
                 cleared = {
                     **state,
+                    "queue": queue,
                     "active_loan_id": None,
                     "active_member_id": None,
                     "out_of_service": (note.strip()
@@ -404,6 +559,9 @@ class LoanDesk:
             # only needs to know the tool is spoken for.
             "next_reservation_waiting": bool(queue)
             and condition != "damaged",
+            "hold_expires_on": (queue[0].get("hold_expires_on")
+                                if queue and condition != "damaged"
+                                else None),
         }
 
     def reserve(self, payload, today):
@@ -417,6 +575,7 @@ class LoanDesk:
                             f"{asset['name']} ({asset_id}) is out of service: "
                             f"{state['out_of_service']}",
                             status=409)
+        state, _ = self._apply_hold_expiry(asset, state, today)
         loan = self._active_loan(state)
         queue = state["queue"]
         if loan is None and not queue:
@@ -450,6 +609,137 @@ class LoanDesk:
         except StoreConflict:
             raise _concurrent(asset)
         return reservation
+
+    def renew(self, payload, today):
+        """Renew the active loan on a tool, once, queue permitting.
+
+        The new due date extends from the current due date by the
+        category loan length -- renewing early never shortens the
+        loan -- and rolls past closed days like a fresh borrow.
+        Renewal is refused while anyone is queued (their wait was
+        priced on the current due date), once the loan is overdue
+        (a renewal must not erase a late fee already running), and
+        after the one renewal is used. Only the member holding the
+        tool may renew it; the holder is never named to anyone else.
+        """
+        if not isinstance(payload, dict):
+            raise LoanError("bad_payload", "Request body must be a JSON object.")
+        member_id = payload.get("member_id")
+        if not isinstance(member_id, str) or not member_id.strip():
+            raise LoanError("missing_member_id", "member_id is required.")
+        member_id = member_id.strip()
+        asset_id, asset = _require_asset(payload)
+        state = self.store.get_asset_state(asset_id)
+        loan = self._active_loan(state)
+        if loan is None:
+            raise LoanError("not_on_loan",
+                            f"{asset['name']} ({asset_id}) has no active "
+                            "loan to renew.",
+                            status=409)
+        if loan["member_id"] != member_id:
+            raise LoanError("not_held_by_member",
+                            "Only the member holding this tool may "
+                            "renew its loan.",
+                            status=409)
+        due = date.fromisoformat(loan["due_date"])
+        if due < today:
+            late_days, fee = late_fee_cents(asset, due, today)
+            raise LoanError(
+                "renewal_blocked_overdue",
+                "This loan is already overdue and cannot be renewed; "
+                "bring the tool back and borrow it again if it is "
+                "still free.",
+                status=409, due_date=loan["due_date"],
+                late_days=late_days, late_fee_cents_so_far=fee)
+        if loan.get("renewal_count", 0) >= MAX_RENEWALS:
+            raise LoanError(
+                "already_renewed",
+                "This loan has already been renewed once; the tool "
+                "must come back by its due date.",
+                status=409, due_date=loan["due_date"],
+                renewed_on=loan.get("renewed_on"))
+        if state["queue"]:
+            raise LoanError(
+                "renewal_blocked_by_queue",
+                f"{asset['name']} ({asset_id}) cannot be renewed: "
+                "another member is queued for it.",
+                status=409, due_date=loan["due_date"],
+                reservation_queue_length=len(state["queue"]))
+        # Claim the asset state before moving the due date, under
+        # its etag, so a reservation racing this renewal cannot
+        # slip in between the queue check and the loan update:
+        # whichever write lands first decides, and the loser gets
+        # a 409 to retry against the new reality.
+        try:
+            self.store.save_asset_state(state)
+        except StoreConflict:
+            raise _concurrent(asset)
+        loan_days, _ = loan_terms(asset)
+        previous_due = loan["due_date"]
+        loan.update(
+            due_date=next_open_day(
+                due + timedelta(days=loan_days)).isoformat(),
+            renewal_count=loan.get("renewal_count", 0) + 1,
+            renewed_on=today.isoformat(),
+            previous_due_date=previous_due,
+        )
+        return _public(self.store.update_loan(loan))
+
+    def return_to_service(self, payload, today):
+        """Put a repaired tool back on the shelf.
+
+        Clears the out-of-service note a damaged return left,
+        records the repair on the asset state (when, what was
+        done, what the fault was), and starts the head-of-queue
+        hold clock today -- the queue waited out the repair, so
+        its window starts when the tool can actually be borrowed.
+        """
+        if not isinstance(payload, dict):
+            raise LoanError("bad_payload", "Request body must be a JSON object.")
+        asset_id, asset = _require_asset(payload)
+        note = payload.get("note")
+        if note is not None and not (isinstance(note, str) and note.strip()):
+            raise LoanError("bad_repair_note",
+                            "note, when given, must say what was repaired.")
+        state = self.store.get_asset_state(asset_id)
+        if not state["out_of_service"]:
+            raise LoanError("not_out_of_service",
+                            f"{asset['name']} ({asset_id}) is not out "
+                            "of service.",
+                            status=409)
+        if self._active_loan(state) is not None:
+            raise LoanError("already_on_loan",
+                            f"{asset['name']} ({asset_id}) is on loan "
+                            "and cannot be returned to service.",
+                            status=409)
+        queue = _stamp_hold(state["queue"], today)
+        repaired = {
+            **state,
+            "queue": queue,
+            "out_of_service": None,
+            "last_repair": {
+                "repaired_on": today.isoformat(),
+                "note": note.strip() if note else None,
+                "previous_out_of_service": state["out_of_service"],
+            },
+        }
+        try:
+            self.store.save_asset_state(repaired)
+        except StoreConflict:
+            raise _concurrent(asset)
+        return {
+            "asset_id": asset_id,
+            "name": asset["name"],
+            "status": "reserved" if queue else "available",
+            "out_of_service": None,
+            "previous_out_of_service": state["out_of_service"],
+            "repaired_on": today.isoformat(),
+            "repair_note": note.strip() if note else None,
+            "next_reservation_waiting": bool(queue),
+            "reservation_queue_length": len(queue),
+            "hold_expires_on": (queue[0].get("hold_expires_on")
+                                if queue else None),
+        }
 
 
 _desk = None
