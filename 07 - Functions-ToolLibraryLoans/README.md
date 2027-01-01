@@ -9,15 +9,20 @@ closed day, a popular tool with no fair queue, a late fee that grows
 past what the tool is worth, and a damaged tool going straight back
 out because nobody wrote the damage down.
 
-**Status:** Day 4 of 5 — Cosmos DB persistence behind the desk
-interface (all-or-nothing configuration, no silent in-memory
-fallback), a member-loans lookup endpoint, a daily reminder
-timer (due-soon, overdue, reserved-tool-back) with send-once
-claims through a log-by-default sender, and now renewals,
-reservation hold expiry and returning a repaired tool to
-service. Deployment lands on day 5 (build plan below). No live
-Azure deploy has been run yet, and no real email provider is
-configured — reminders are logged, not delivered, until day 5.
+**Status:** Finished (5 of 5) on 2027-01-02 — day 1 catalogue,
+loan rules and four HTTP functions; day 2 Cosmos DB persistence
+behind the desk interface (all-or-nothing configuration, no
+silent in-memory fallback) and a member-loans lookup endpoint;
+day 3 a daily reminder timer (due-soon, overdue, reserved-tool-
+back) with send-once claims through a log-by-default sender;
+day 4 renewals, reservation hold expiry and returning a
+repaired tool to service; day 5 a deployment guide
+([DEPLOY.md](DEPLOY.md)), deploy-time config validation and a
+pre-deploy smoke check, and a worked cost at tool-library
+volume (about one to five cents a month on stated assumptions,
+effectively $0). No live Azure deploy has been run yet, and no
+real email provider is configured — reminders are logged, not
+delivered; DEPLOY.md Step 5 is the live proof.
 
 ## How it works
 
@@ -121,10 +126,11 @@ for local runs and tests; some but not all set fails at startup
 naming the missing variables, never silently falling back to memory
 that would lose loans on restart while returning 201s. The database
 and container are expected to exist already (container partition
-key `/pk`) — provisioning is a deployment step (day 5), and a typo
-in a name should fail, not silently create an empty container. The
-Cosmos key is a plain app setting for now; managed identity is a
-day-5 deployment decision.
+key `/pk`) — provisioning is a deployment step (DEPLOY.md
+Step 2), and a typo
+in a name should fail, not silently create an empty container. The Cosmos key is a plain app setting; managed identity with
+Cosmos RBAC is the natural hardening step after this case
+(DEPLOY.md, honest limits).
 
 ## Reminders (day 3, 2026-12-31)
 
@@ -176,11 +182,13 @@ allowed to stop the day's other reminders.
 The sender seam is `shared/sender.py`, log-by-default like the
 finished cases: `REMINDER_SENDER=log` (the default) writes each
 message to the function log and warns once per run that members
-do not receive it. No real email provider is configured yet —
-choosing one and where its credentials live is a day-5 deployment
-decision — and any other `REMINDER_SENDER` value fails the run
-before anything is claimed, rather than silently falling back to
-logging reminders nobody receives.
+do not receive it. The day-5 deployment decision was to ship
+that way deliberately rather than invent a provider: the deploy
+gate warns in plain text that members get no email, and wiring
+a real provider into the seam is the first job after this case
+(see DEPLOY.md). Any other `REMINDER_SENDER` value fails the
+run before anything is claimed, rather than silently falling
+back to logging reminders nobody receives.
 
 ## Renewals, hold expiry and repairs (day 4, 2027-01-01)
 
@@ -220,6 +228,51 @@ logging reminders nobody receives.
   the hold clock. Repairing a tool that is not out of service is
   a 409, not a silent no-op.
 
+## Deployment (day 5, 2027-01-02)
+
+[DEPLOY.md](DEPLOY.md) is the deployment guide: resources
+(Consumption-plan function app, serverless Cosmos DB with
+partition key `/pk`, both in `australiaeast`), every app
+setting in one table, publish, and a five-step live
+verification ending with the first 09:00 reminder run in the
+log. Two pieces of code guard the deploy:
+
+- **Deploy-time config validation** (`shared/config.py`) — the
+  pre-deploy gate, deliberately stricter than the runtime
+  fallbacks. Emulator storage, missing or placeholder Cosmos
+  settings (all four `COSMOS_*` are required, so the database
+  and container created at deployment are the ones the app
+  reads), an unknown `REMINDER_SENDER`, a non-`python` runtime,
+  or a `WEBSITE_TIME_ZONE` other than `Australia/Sydney` all
+  fail before publishing, listed together in one error instead
+  of one failure per setting. Log-only reminders are a warning,
+  not a failure — `log` is the only sender this case has, so
+  the deploy is allowed, but never silently: the warning says
+  members receive no email. Secrets are never quoted back;
+  problems name the variable.
+- **Pre-deploy smoke check** (`scripts/smoke_check.py`) — loads
+  `local.settings.json` (real environment variables win),
+  runs the config gate, then runs a synthetic loan week
+  through the whole case offline: borrow with an idempotent
+  retry, reservation, renewal refused while queued, due-soon
+  reminder sent once and not again on a timer re-run, return
+  on the due date stamping the three-open-day hold, the
+  reserved-tool-back reminder naming the hold deadline, the
+  head of the queue borrowing, member lookups agreeing, and a
+  damaged tool quarantined then repaired back into service.
+  No Cosmos DB, no function host, no network, nothing stored
+  anywhere real. A settings file copied from the `.example`
+  template and not filled in is expected to fail it.
+
+Worked cost at tool-library volume (about 120 members, the
+eight catalogue tools mostly out, ~30 loans a month, ~215
+function executions, ~15 reminders): about one to five cents
+a month, effectively $0, on the labelled assumptions in
+DEPLOY.md — rates and free grants there are assumptions to
+check in the pricing calculator, not quotes. No live Azure
+deploy has been run; DEPLOY.md Step 5, on the first morning
+after publishing, is still the proof.
+
 ## Run the tests
 
 ```bash
@@ -239,7 +292,10 @@ Tools). `WEBSITE_TIME_ZONE=Australia/Sydney` is what makes
 in the example are blank, which selects the in-memory store
 locally; fill all four to run against Cosmos DB.
 `REMINDER_SENDER=log` in the example is the only sender that
-exists so far.
+exists. Before publishing, also run
+`python scripts/smoke_check.py` with a filled-in
+`local.settings.json` (see "Deployment" above); the example
+values are expected to fail that gate.
 
 ## Build plan
 
@@ -262,18 +318,23 @@ exists so far.
   expiry (three open days on the shelf, lazy plus timer-swept,
   promoted head gets a fresh window), and returning a repaired
   tool to service with a repair record.
-- **Day 5:** deployment guide, deploy-time config validation,
-  pre-deploy smoke check, worked cost at tool-library volume, case
-  close.
+- **Day 5 (done):** deployment guide (`DEPLOY.md`), deploy-time
+  config validation (`shared/config.py`, stricter than the
+  runtime fallbacks, log-only reminders as a plain-text
+  warning), a pre-deploy smoke check (`scripts/smoke_check.py`,
+  config gate plus an offline loan week end to end), worked
+  cost at tool-library volume (about one to five cents a month
+  on stated assumptions), case closed.
 
-## Honest limits (day 4)
+## Honest limits (case finished, day 5)
 
 No live Azure deploy has been run and no real Cosmos DB account has
 been touched: the Cosmos store is proven against a fake container
 that honours the behaviours the code relies on (409 on a duplicate
 create within a partition, 404 on a missing point read, 412 on a
 failed etag condition), and the database/container must be
-provisioned with partition key `/pk` before deploy. The borrow
+provisioned with partition key `/pk` before deploy
+(DEPLOY.md Step 2). The borrow
 claim-then-create sequence is not a multi-document transaction —
 Cosmos transactions do not span partitions — so a crash between
 the claim and the loan create can leave the asset state pointing at
@@ -283,26 +344,31 @@ then reads no active loan rather than inventing one. Member
 identity is still a bare `member_id` plus contact email — fine for
 a desk volunteer typing it in, not a member-facing login, which is
 also why the member lookup cannot 404 an unknown id, and why
-renewal trusts the typed member id. An expired hold sends no
+renewal trusts the typed member id; the HTTP endpoints sit
+behind the function key, so a member-facing page needs a
+server-side proxy holding that key (DEPLOY.md Step 3). An expired hold sends no
 "your hold lapsed" email — the reserved-tool-back message states
 the deadline up front, and the member can simply reserve again;
 expired reservations are not archived, and `last_repair` keeps
 only the most recent repair, not a service history. `func start`
-has not been run for this case
-yet; the wrappers are verified by tests against the shim, and the
-bindings by reading `function.json`.
+has not been run for this case yet; the wrappers are verified
+by tests against the shim, and the bindings by reading
+`function.json`.
 
 Reminders specifically: the sender is log-only, so today a
 "sent" reminder is a function-log line the member never sees —
-the run warns about this, but nothing reaches a member until a
-real email provider is configured at deployment (day 5). The
+the run and the deploy gate both warn about this, but nothing
+reaches a member until a real email provider is wired into
+`shared/sender.py`, which is the first job after this case.
+The
 send-once claim is taken before sending and released if the send
 raises, which covers timer re-runs and ordinary send failures;
 the one gap is a provider that accepts a message but reports
 failure back, where the retry would send a duplicate — that
 trade-off gets revisited when a real provider is wired up.
-Notification claim documents are kept indefinitely for now (one
-small document per message sent); a TTL or cleanup is a
-deployment-time decision, not yet made. The timer runs once a
+Notification claim documents are kept indefinitely (one small
+document per message sent), as is loan history; a TTL or
+cleanup policy is the known next step before warehouse volume,
+not yet made. The timer runs once a
 day, so a tool returned in the morning is announced to the head
 of the queue at the next 09:00 run, not immediately.
